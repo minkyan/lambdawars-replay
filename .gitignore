@@ -1,0 +1,11 @@
+# local test output
+lambdawars/lw_replay.log
+lambdawars/lw_trace.log
+lambdawars/lw_teamcolors.json
+lambdawars/lw_replay_state_*.json
+lambdawars/lw_replay_state_*.tmp
+*.bak*
+__pycache__/
+# recordings are large; only the sample trace is tracked
+lambdawars/traces/*
+!lambdawars/traces/cw_A_1796342652.jsonl
