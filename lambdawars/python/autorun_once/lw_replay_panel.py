@@ -16,7 +16,8 @@ def _lwpn_main():
     try:
         from vgui import scheme, surface
         from vgui.controls import Frame, Button, Label
-        from utils import ScreenWidth, ScreenHeight
+        from utils import ScreenWidth
+        from vmath import Vector, QAngle
     except Exception:
         return          # server side (no vgui): nothing to do
 
@@ -39,13 +40,222 @@ def _lwpn_main():
         t = int(max(0, t))
         return '%d:%02d' % (t // 60, t % 60)
 
-    def read_state():
+    RS = {'good': None, 'thread': None, 'errs': 0, 'path': os.path.join(cwd, 'lw_replay_state_%d.json' % os.getpid())}
+    def state_reader_start():
         try:
-            with open(os.path.join(cwd, 'lw_replay_state_%d.json' % os.getpid())) as f:
-                S['good'] = json.load(f)
+            import threading as _threading
         except Exception:
-            pass        # file is being replaced: keep showing the last good state
-        return S.get('good')
+            return False
+        try:
+            def run():
+                while True:
+                    try:
+                        with open(RS['path']) as f:
+                            RS['good'] = json.load(f)
+                    except Exception:
+                        pass        # file is being replaced: keep the last good state
+                    try:
+                        time.sleep(0.1)
+                    except Exception:
+                        return
+            th = _threading.Thread(target=run)
+            try:
+                th.daemon = True
+            except Exception:
+                pass
+            th.start()
+            RS['thread'] = th
+            return True
+        except Exception:
+            return False
+    state_reader_start()
+    w('state file reader: %s' % ('background' if RS['thread'] is not None else 'synchronous'))
+
+    def read_state():
+        # the reader thread does the disk I/O; the game thread only looks at the last parsed state
+        if RS['thread'] is not None:
+            return RS['good']
+        try:
+            with open(RS['path']) as f:
+                RS['good'] = json.load(f)
+        except Exception:
+            pass
+        return RS['good']
+
+    CP = {'p': None, 'last': 0.0, 'errs': 0, 'diag': 0}
+    def local_player():
+        if CP['p'] is not None:
+            return CP['p']
+        for modname in ('entities', 'playermgr', 'utils'):
+            try:
+                m = __import__(modname)
+                f = getattr(m, 'UTIL_GetPlayers', None)
+                if f is not None:
+                    ps = list(f())
+                    for p in ps:
+                        try:
+                            if p.IsLocalPlayer():
+                                CP['p'] = p
+                                return p
+                        except Exception:
+                            pass
+                    if ps:
+                        CP['p'] = ps[0]
+                        return ps[0]
+            except Exception:
+                pass
+        return None
+
+    def apply_camera():
+        """Lock the camera to the followed player's recorded keyframes. Runs every frame."""
+        try:
+            st = S.get('state') or {}
+            if not st.get('loaded') or not st.get('pov') or st.get('pov') <= 0:
+                return
+            cam = st.get('cam') or []
+            if not cam:
+                return
+            now = time.time()
+            stamp = float(st.get('stamp') or 0.0)
+            if now - stamp > 5.0:
+                return
+            t = float(st.get('t') or 0.0)
+            if st.get('playing'):
+                t += (now - stamp) * float(st.get('speed') or 1.0)
+            try:
+                t = max(float(st.get('start') or 0.0), min(float(st.get('total') or t), t))
+            except Exception:
+                pass
+            if t <= float(cam[0][0]):
+                a = b = cam[0]
+            elif t >= float(cam[-1][0]):
+                a = b = cam[-1]
+            else:
+                a = b = cam[0]
+                for i in range(len(cam) - 1):
+                    if float(cam[i][0]) <= t <= float(cam[i + 1][0]):
+                        a, b = cam[i], cam[i + 1]
+                        break
+            span = max(0.01, float(b[0]) - float(a[0]))
+            f = max(0.0, min(1.0, (t - float(a[0])) / span))
+            x = float(a[1]) + (float(b[1]) - float(a[1])) * f
+            y = float(a[2]) + (float(b[2]) - float(a[2])) * f
+            z = float(a[3]) + (float(b[3]) - float(a[3])) * f
+            pitch = float(a[4]) + (float(b[4]) - float(a[4])) * f
+            d = ((float(b[5]) - float(a[5]) + 180.0) % 360.0) - 180.0
+            yaw = float(a[5]) + d * f
+            p = local_player()
+            if p is not None:
+                try:
+                    p.GetOwnerNumber()
+                except Exception:
+                    CP['p'] = None
+                    p = local_player()
+            if p is None:
+                return
+            moved = False
+            try:
+                p.SetDirectMove(Vector(x, y, z))
+                moved = True
+            except Exception:
+                try:
+                    p.SnapCameraTo(Vector(x, y, z))
+                    moved = True
+                except Exception:
+                    pass
+            try:
+                va = QAngle(pitch, yaw, 0.0)
+                engine.SetViewAngles(va)
+            except Exception:
+                CP['errs'] += 1
+                if CP['errs'] < 4:
+                    w('set view angles failed', traceback.format_exc().splitlines()[-1])
+            if CP['diag'] < 3:
+                CP['diag'] += 1
+                w('camera follow', (round(x, 1), round(y, 1), round(z, 1)), 'angles',
+                  (round(pitch, 1), round(yaw, 1)), 'moved', moved)
+        except Exception:
+            CP['errs'] += 1
+            if CP['errs'] < 6:
+                w('camera follow failed', traceback.format_exc().splitlines()[-1])
+
+    MS = {'pov': None, 'ents': None, 'errs': 0, 'diag': 0}
+    def mirror_selection(st):
+        """Select the replayed units the followed player has selected, using the game's own
+        selection. This draws the native selection circles and makes the native unit panel,
+        abilities and build menu show up."""
+        p = local_player()
+        if p is None:
+            return
+        if not st or not st.get('loaded') or not st.get('pov'):
+            if MS['pov'] is not None:
+                try:
+                    p.ClearSelection(False)
+                    engine.ServerCommand('player_clearselection' + chr(10))
+                except Exception:
+                    pass
+                MS['pov'] = None
+                MS['ents'] = None
+            return
+        o = st.get('pov')
+        fog = int(st.get('fog') or 0)
+        if fog > 0 and fog != o:
+            return      # console-only mismatch: units of the POV player are not local owner
+        if MS['pov'] != o:
+            MS['pov'] = o
+            MS['ents'] = None
+        pos = st.get('povsel') or []
+        if not pos:
+            if MS['ents'] != ():
+                try:
+                    p.ClearSelection(False)
+                    engine.ServerCommand('player_clearselection' + chr(10))
+                except Exception:
+                    pass
+                MS['ents'] = ()
+            return
+        try:
+            from core.units import unitlist
+            owner = p.GetOwnerNumber()
+            units = list(unitlist.get(owner, []))
+        except Exception:
+            return
+        chosen = []
+        used = set()
+        for xy in pos:
+            best = None
+            bd = 90.0 ** 2
+            for u in units:
+                try:
+                    idx = u.entindex()
+                    if idx in used:
+                        continue
+                    q = u.GetAbsOrigin()
+                    d = (q.x - xy[0]) ** 2 + (q.y - xy[1]) ** 2
+                    if d < bd:
+                        bd, best = d, u
+                except Exception:
+                    pass
+            if best is not None:
+                used.add(best.entindex())
+                chosen.append(best)
+        if not chosen:
+            return      # units not replicated yet; don't drop the previous selection
+        ents = tuple(sorted(used))
+        if ents == MS['ents']:
+            return
+        MS['ents'] = ents
+        try:
+            p.ClearSelection(False)
+            engine.ServerCommand('player_clearselection' + chr(10))
+            p.MakeSelection(chosen)
+            if MS['diag'] < 3:
+                MS['diag'] += 1
+                w('mirrored POV selection', len(chosen), 'units')
+        except Exception:
+            MS['errs'] += 1
+            if MS['errs'] < 5:
+                w('mirror selection failed', traceback.format_exc().splitlines()[-1])
 
     def make_button(parent, name, text, command, x, y, wd, ht):
         b = None
@@ -77,7 +287,8 @@ def _lwpn_main():
             self.status.SetPos(14, 34)
             self.status.SetSize(412, 22)
             self.btns = {}
-            self.fogbtns = []
+            self.viewbtns = []
+            self.viewkey = None
             y = 82
             self.btns['play'] = make_button(self, 'b_play', 'Play / Pause', 'rp_toggle', 14, y, 120, 26)
             self.btns['start'] = make_button(self, 'b_start', 'Restart', 'rp_start', 140, y, 80, 26)
@@ -99,45 +310,81 @@ def _lwpn_main():
                 make_button(self, 'b_sk%d' % d, '%+ds' % d, 'rp_seek %d' % d, x, y, 66, 26)
                 x += 72
             y += 34
-            self.fogy = y
+            self.fogy = y + 22
             self.fogx = 14
-            self.fogowners = None
-            self.radary = y + 36
-            self.basey = y + 72
-            self.SetSize(440, self.fogy + 44)
+            self.lbl_pov = Label(self, 'l_pov', 'Player POV')
+            self.lbl_pov.SetPos(14, y)
+            self.lbl_pov.SetSize(120, 18)
+            self.lbl_fog = Label(self, 'l_fog', 'Fog')
+            self.lbl_fog.SetPos(14, self.fogy)
+            self.lbl_fog.SetSize(120, 18)
+            self.radary = y + 160
+            self.basey = y + 140
+            self.SetSize(440, y + 150)
             self.SetPos(ScreenWidth() // 2 - 220, 40)
             self.SetVisible(True)
 
         def set_radar(self, on):
             S['radar'] = on
             try:
-                self.SetSize(440, self.basey + (214 if on else 0))
+                self.SetSize(440, self.basey + (214 if on else 0) + 12)
             except Exception:
                 pass
 
-        def build_fog_buttons(self, st):
-            views = [(str(v[0]), v[1]) for v in (st.get('views') or [])]
-            if self.fogowners == views:
+        def build_view_buttons(self, st):
+            # Player POV is its own area. Fog is kept separate so the camera can follow a
+            # player while you still choose All players / No fog / that player's vision.
+            pl = st.get('players') or []
+            if not pl:
+                pl = [(str(v[0]), v[1]) for v in (st.get('views') or [])]
+            pov_entries = [('Free camera', 0)]
+            for v in pl:
+                try:
+                    pov_entries.append((str(v[0]), int(v[1])))
+                except Exception:
+                    pass
+            fog_entries = [('POV fog', 'pov'), ('All players', '0'), ('No fog', '-1')]
+            pov = int(st.get('pov') or 0)
+            fog = int(st.get('fog') or 0)
+            key = (tuple(pov_entries), tuple(fog_entries), pov, fog)
+            if self.viewkey == key:
                 return
-            self.fogowners = views
-            for b in self.fogbtns:
+            self.viewkey = key
+            for b in self.viewbtns:
                 try:
                     b.SetVisible(False)
                     b.DeletePanel()
                 except Exception:
                     pass
-            self.fogbtns = []
-            entries = [('All players', 0)] + views
+            self.viewbtns = []
             per_row, bw = 3, 132
-            for i, (name, o) in enumerate(entries):
-                x = self.fogx + (i % per_row) * (bw + 6)
-                yy = self.fogy + (i // per_row) * 32
-                b = make_button(self, 'b_fogo%s_%d' % (o, i), name, 'rp_fog %s' % o, x, yy, bw, 26)
-                if b is not None:
-                    self.fogbtns.append(b)
-            rows = (len(entries) + per_row - 1) // per_row
+            def addrow(label, entries, command, active, y):
+                for i, (name, o) in enumerate(entries):
+                    x = self.fogx + (i % per_row) * (bw + 6)
+                    yy = y + (i // per_row) * 32
+                    text = name
+                    if len(text) > 17:
+                        text = text[:16] + '.'
+                    if active(o):
+                        text = '* ' + text
+                    b = make_button(self, 'b_%s%s_%d' % (command, o, i), text, '%s %s' % (command, o), x, yy, bw, 26)
+                    if b is not None:
+                        self.viewbtns.append(b)
+                return y + ((len(entries) + per_row - 1) // per_row) * 32
+            y = self.fogy + 22
+            if self.lbl_pov:
+                self.lbl_pov.SetPos(14, self.fogy)
+            y = addrow('pov', pov_entries, 'rp_pov', lambda o: o == pov, y)
+            if self.lbl_fog:
+                self.lbl_fog.SetPos(14, y)
+            y += 22
+            y = addrow('fog', fog_entries, 'rp_fog',
+                       lambda o: (o == 'pov' and pov > 0 and fog == pov) or
+                                 (o == '0' and fog == 0) or (o == '-1' and fog == -1), y)
+            self.basey = y
+            self.radary = y + 10
             try:
-                self.SetSize(440, self.fogy + rows * 32 + 12)
+                self.SetSize(440, self.basey + (214 if S['radar'] else 0) + 12)
             except Exception:
                 pass
 
@@ -165,7 +412,12 @@ def _lwpn_main():
                 elif c == 'rp_seek':
                     send('lw_replay_seek %d' % int(float(st.get('t', 0)) + float(parts[1])))
                 elif c == 'rp_fog':
-                    send('lw_replay_fog ' + parts[1])
+                    o = parts[1]
+                    if o == 'pov':
+                        o = str(int(st.get('pov') or 0))
+                    send('lw_replay_fog ' + o)
+                elif c == 'rp_pov':
+                    send('lw_replay_pov ' + parts[1])
                 else:
                     Frame.OnCommand(self, command)
             except Exception:
@@ -181,11 +433,24 @@ def _lwpn_main():
         def update(self, st):
             if not st or not st.get('loaded'):
                 self.status.SetText('No replay loaded. Use: lw_replay_load <trace name>')
+                for b in self.viewbtns:
+                    try:
+                        b.SetVisible(False)
+                    except Exception:
+                        pass
+                self.viewkey = None
                 return
             fogtxt = str(st.get('fogname') or 'all players')
-            self.status.SetText('%s   %s / %s   %sx   %s   view: %s' % (st.get('name'), fmt(st.get('t', 0)), fmt(st.get('total', 0)),
-                                st.get('speed'), 'playing' if st.get('playing') else 'paused', fogtxt))
-            self.build_fog_buttons(st)
+            pov = str(st.get('povname') or '')
+            if pov:
+                label = 'POV ' + pov
+                if fogtxt != pov:
+                    label += ' / fog: ' + fogtxt
+            else:
+                label = 'view: ' + fogtxt
+            self.status.SetText('%s   %s / %s   %sx   %s   %s' % (st.get('name'), fmt(st.get('t', 0)), fmt(st.get('total', 0)),
+                                st.get('speed'), 'playing' if st.get('playing') else 'paused', label))
+            self.build_view_buttons(st)
 
         def Paint(self):
             Frame.Paint(self)
@@ -348,77 +613,6 @@ def _lwpn_main():
                 pass
 
 
-    class SelPanel(object):
-        """Orange info box at the bottom, like the game's unit panel (drawn with plain vgui labels)."""
-        def __init__(self):
-            from vgui.controls import Panel
-            self.Panel = Panel
-            self.panel = None
-            self.labels = {}
-
-        def ensure(self):
-            if self.panel is not None:
-                return
-            from vgui import GetClientMode
-            Panel = self.Panel
-
-            class _P(Panel):
-                def Paint(pself):
-                    wd, ht = pself.GetSize()
-                    surface().DrawSetColor(205, 135, 25, 255)
-                    surface().DrawFilledRect(0, 0, wd, ht)
-                    surface().DrawSetColor(70, 40, 10, 255)
-                    surface().DrawFilledRect(0, 0, wd, 4)
-                    surface().DrawFilledRect(0, 0, 4, ht)
-                    surface().DrawFilledRect(wd - 4, 0, wd, ht)
-                    st = (S['state'] or {}).get('sel')
-                    if st and st.get('hpmax'):
-                        f = max(0.0, min(1.0, float(st.get('hp', 0)) / float(st['hpmax'])))
-                        surface().DrawSetColor(40, 40, 40, 255)
-                        surface().DrawFilledRect(14, ht - 30, wd - 14, ht - 14)
-                        surface().DrawSetColor(int(220 * (1 - f)) + 30, int(200 * f) + 30, 30, 255)
-                        surface().DrawFilledRect(14, ht - 30, 14 + int((wd - 28) * f), ht - 14)
-            self.panel = _P(GetClientMode().GetViewport(), 'LWSelPanel')
-            self.panel.SetKeyBoardInputEnabled(False)
-            self.panel.SetMouseInputEnabled(False)
-            sw, sh = ScreenWidth(), ScreenHeight()
-            x0, y0 = int(sw * 0.43), int(sh * 0.815)
-            self.panel.SetPos(x0, y0)
-            self.panel.SetSize(int(sw * 0.395), sh - y0)
-            self.panel.SetZPos(200)
-            for i, k in enumerate(('name', 'l1', 'l2', 'l3')):
-                lb = Label(self.panel, 'sel_' + k, '')
-                try:
-                    lb.SetPaintBackgroundEnabled(False)
-                    from srcbase import Color
-                    lb.SetFgColor(Color(255, 255, 255, 255))
-                    lb.SetBgColor(Color(0, 0, 0, 0))
-                except Exception:
-                    w('label style failed', traceback.format_exc().splitlines()[-1])
-                lb.SetPos(18, 10 + i * 24)
-                lb.SetSize(int(sw * 0.37), 22)
-                self.labels[k] = lb
-
-        def update(self, st):
-            sel = (st or {}).get('sel')
-            if not sel:
-                if self.panel is not None:
-                    self.panel.SetVisible(False)
-                return
-            self.ensure()
-            self.panel.SetVisible(True)
-            lbl = self.labels
-            lbl['name'].SetText(str(sel.get('name', '')))
-            if sel.get('kind') == 1:
-                lbl['l1'].SetText('%s building' % str(sel.get('faction', '')).capitalize())
-                lbl['l2'].SetText('built: %d%%' % sel.get('prog', 100))
-            else:
-                lbl['l1'].SetText('%s unit, speed: %d' % (str(sel.get('faction', '')).capitalize(), sel.get('speed', 0)))
-                lbl['l2'].SetText('dmg: %d, range: %d' % (sel.get('dmg', 0), sel.get('range', 0)) if sel.get('dmg') else 'no attack')
-            lbl['l3'].SetText('%d / %d' % (sel.get('hp', 0), sel.get('hpmax', 0)))
-
-    S['selpanel'] = None
-
     def show(force=False):
         if S['panel'] is None:
             S['panel'] = ReplayPanel()
@@ -446,19 +640,30 @@ def _lwpn_main():
 
     def perframe():
         try:
+            # camera follow must run every frame, not just at the state poll rate
+            apply_camera()
             now = time.time()
             if now - S['last'] < 0.25:
                 return
             S['last'] = now
             st = read_state()
+            fresh = bool(st and st.get('loaded') and now - float(st.get('stamp', 0)) < 3.0)
+            if not fresh:
+                # the server stopped writing (replay stopped or game paused): drop the lock
+                if S['state'].get('loaded'):
+                    S['state'] = {}
+                S['seen'] = None
+                if st is not None:
+                    st = {}
             S['state'] = st or {}
-            if st and st.get('loaded') and now - float(st.get('stamp', 0)) < 3.0:
+            if fresh:
                 if S['seen'] is None and not S['closed_by_user']:
                     show()
                 S['seen'] = st.get('stamp')
             p = S['panel']
             if p is not None and p.IsVisible():
-                p.update(st)
+                p.update(st or {})
+            mirror_selection(st or {})
         except Exception:
             S['errs'] += 1
             if S['errs'] < 6:

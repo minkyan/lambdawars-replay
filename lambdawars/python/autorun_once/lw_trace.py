@@ -2,6 +2,10 @@
 # Active if tune.flag exists in cwd (training harness), or after the console command (listen server):
 #   lw_record        start recording (a second call stops it). File: traces/<map>_<date>_<time>.jsonl, sampled every second.
 #   lw_record_stop   stop recording
+# Also records the player point of view next to the trace (same folder, same base name):
+#   .cam.jsonl   camera / mouse / selection keyframes for every player (5 Hz)
+#   .evt.jsonl   right click move orders, for the replay's arrow effect
+#   .ccam.jsonl  exact local view angles, written by the client side of this script
 # Samples every 5 game seconds into traces/<label>_<starttime>.jsonl. Python 3.4, all names local.
 def _lwtr_main():
     import os, json, time, traceback, importlib
@@ -14,8 +18,101 @@ def _lwtr_main():
         if os.path.exists(os.path.join(cwd, fl)):
             dt_ = v
             break
-    open(logp, 'w').close()
-    S = {'active': armed, 'label': None, 'dt': dt_, 'meta': {}, 'newmeta': {}, 'next': dt_, 'errs': 0, 'types': [], 'tidx': {}, 'f': None, 'bounds': None, 'n': 0}
+    try:
+        if os.path.getsize(logp) > 2 * 1024 * 1024:
+            os.replace(logp, logp + '.1')
+    except Exception:
+        pass
+    S = {'active': armed, 'label': None, 'dt': dt_, 'meta': {}, 'newmeta': {}, 'next': dt_, 'errs': 0, 'types': [], 'tidx': {}, 'f': None, 'path': None, 'bounds': None, 'n': 0,
+         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0}
+    # ---- background file writer: the game thread only formats lines, disk latency never stops the game
+    W = {'q': None, 'thread': None, 'files': {}, 'fallback': {}, 'errs': 0}
+    def writer_start():
+        try:
+            import queue as _queue, threading as _threading
+        except Exception:
+            return False
+        try:
+            W['q'] = _queue.Queue(maxsize=5000)
+            def run():
+                while True:
+                    item = W['q'].get()
+                    if item is None:
+                        break
+                    path, data, close = item
+                    try:
+                        if close:
+                            f = W['files'].pop(path, None)
+                            if f is not None:
+                                try:
+                                    f.flush()
+                                    f.close()
+                                except Exception:
+                                    pass
+                            continue
+                        f = W['files'].get(path)
+                        if f is None:
+                            f = open(path, 'a')
+                            W['files'][path] = f
+                        f.write(data)
+                        f.flush()
+                    except Exception:
+                        W['errs'] += 1
+            th = _threading.Thread(target=run)
+            try:
+                th.daemon = True
+            except Exception:
+                pass
+            th.start()
+            W['thread'] = th
+            return True
+        except Exception:
+            return False
+    writer_start()
+
+    def wq(path, data, close=False):
+        if not path:
+            return
+        if W['q'] is not None:
+            try:
+                W['q'].put_nowait((path, data, close))
+                return
+            except Exception:
+                W['errs'] += 1
+                return      # drop instead of ever blocking the game thread on a stalled disk
+        try:
+            f = W['fallback'].get(path)
+            if f is None:
+                f = open(path, 'a')
+                W['fallback'][path] = f
+            f.write(data)
+            f.flush()
+        except Exception:
+            W['errs'] += 1
+
+    def mkfile(path):
+        try:
+            open(path, 'w').close()
+        except Exception:
+            pass
+
+    P = {'next': 0.0, 'lastsel': {}, 'pending': [], 'orders': 0, 'errs': 0}
+    def pov_paths():
+        nm = S.get('name')
+        if not nm:
+            return None, None
+        base = nm
+        if base.endswith('.jsonl'):
+            base = base[:-6]
+        d = os.path.join(cwd, 'traces')
+        return os.path.join(d, base + '.cam.jsonl'), os.path.join(d, base + '.evt.jsonl')
+
+    def active_marker(on):
+        try:
+            with open(os.path.join(cwd, 'lw_trace_active.txt'), 'w') as f:
+                f.write(('%s' % S.get('name')) if (on and S.get('name')) else '')
+        except Exception:
+            pass
 
     def w(*a):
         try:
@@ -23,6 +120,8 @@ def _lwtr_main():
                 f.write(' '.join(str(x) for x in a) + '\n')
         except Exception:
             pass
+
+    w('trace file writer: %s' % ('background' if W['q'] is not None else 'synchronous (threading unavailable)'))
 
     def gglob():
         for mod in ('gamerules', 'srcbuiltins', 'gameinterface', 'builtins', 'core.gamerules.base', 'core.gamerules'):
@@ -57,9 +156,23 @@ def _lwtr_main():
         if os.path.exists(os.path.join(d, name)):
             name = name[:-6] + '_%d.jsonl' % int(time.time())
         S['name'] = name
-        S['f'] = open(os.path.join(d, name), 'w')
+        S['path'] = os.path.join(d, name)
+        mkfile(S['path'])
+        P['next'] = 0.0
+        P['lastsel'] = {}
+        cam, evt = pov_paths()
+        if cam:
+            mkfile(cam)
+        if evt:
+            mkfile(evt)
+            # orders that happened before the first sample (rare) were queued
+            for line in P['pending']:
+                wq(evt, line)
+            P['pending'] = []
         with open(os.path.join(cwd, 'lw_trace_name.txt'), 'w') as f:
             f.write(name)
+        active_marker(True)
+        w('recording to', S['path'], '(cam', cam, 'evt', evt, ')')
 
     def amount(rn, owner):
         from core.resources import GetResourceInfo
@@ -291,6 +404,126 @@ def _lwtr_main():
                 pass
         return out
 
+    # ------------------------------------------------------------ player point of view (camera / mouse / selection)
+    def get_players():
+        for modname in ('entities', 'playermgr', 'utils'):
+            try:
+                m = importlib.import_module(modname)
+                f = getattr(m, 'UTIL_GetPlayers', None)
+                if f is not None:
+                    return list(f())
+            except Exception:
+                pass
+        return []
+
+    def ent_pos(e):
+        try:
+            o = e.GetAbsOrigin()
+            return round(float(o.x), 1), round(float(o.y), 1)
+        except Exception:
+            return None
+
+    def sel_positions(p, cap=120):
+        out = []
+        try:
+            for u in list(p.GetSelection())[:cap]:
+                q = ent_pos(u)
+                if q is not None:
+                    out.append([q[0], q[1]])
+        except Exception:
+            pass
+        return out
+
+    def pov_sample(t):
+        """Write one camera/mouse/selection keyframe. Cheap: a handful of players, no fog queries."""
+        cam, evt = pov_paths()
+        if not cam:
+            return
+        ps = get_players()
+        if not ps:
+            return
+        out = {}
+        for p in ps:
+            try:
+                o = int(p.GetOwnerNumber())
+            except Exception:
+                continue
+            if not o:
+                continue
+            try:
+                pos = p.GetAbsOrigin()
+            except Exception:
+                continue
+            pitch = yaw = 0.0
+            # The server does not expose pl.v_angle to Python, but some builds return it here.
+            for fn in ('EyeAngles', 'LocalEyeAngles', 'GetAbsAngles'):
+                try:
+                    a = getattr(p, fn)()
+                    if a is not None:
+                        pitch, yaw = float(a.x), float(a.y)
+                        break
+                except Exception:
+                    pass
+            d = {'c': [round(float(pos.x), 1), round(float(pos.y), 1), round(float(pos.z), 1),
+                       round(pitch, 1), round(yaw, 1)]}
+            # selection positions are kept up to date every keyframe so the replay can mirror
+            # the selection onto the native HUD (which is what makes the unit panel and build
+            # menu show up); the panel only resets the selection when the unit set changes
+            s = sel_positions(p)
+            P['lastsel'][o] = s
+            d['s'] = s
+            try:
+                md = p.GetMouseData()
+                mp = getattr(md, 'endpos', None)
+                if mp is not None:
+                    d['m'] = [round(float(mp.x), 1), round(float(mp.y), 1)]
+            except Exception:
+                pass
+            out[str(o)] = d
+        if not out:
+            return
+        try:
+            wq(cam, json.dumps({'t': round(float(t), 2), 'p': out}) + chr(10))
+        except Exception:
+            P['errs'] += 1
+
+    def on_order(player=None, **kw):
+        """Server side post_orderunits receiver: remember where the player right clicked."""
+        try:
+            if player is None or not S.get('active'):
+                return
+            o = int(player.GetOwnerNumber())
+            if not o:
+                return
+            md = player.GetMouseData()
+            tp = getattr(md, 'endpos', None)
+            if tp is None:
+                tp = getattr(md, 'groundendpos', None)
+            if tp is None:
+                return
+            ev = {'t': round(float(gglob().curtime), 2), 'o': o,
+                  'x': round(float(tp.x), 1), 'y': round(float(tp.y), 1),
+                  's': sel_positions(player)}
+            try:
+                te = getattr(md, 'ent', None)
+                if te is not None:
+                    q = ent_pos(te)
+                    if q is not None:
+                        ev['e'] = [q[0], q[1]]
+            except Exception:
+                pass
+            line = json.dumps(ev) + chr(10)
+            cam, evt = pov_paths()
+            if evt:
+                wq(evt, line)
+            else:
+                P['pending'].append(line)
+                if len(P['pending']) > 50:
+                    P['pending'] = P['pending'][-50:]
+            P['orders'] += 1
+        except Exception:
+            P['errs'] += 1
+
     def conv(c):
         # Colour objects (0-255) or Vectors (0-1 floats)
         try:
@@ -359,12 +592,21 @@ def _lwtr_main():
         return '%s_%s' % (mp, time.strftime('%Y%m%d_%H%M%S'))
 
     def reset_file():
-        try:
-            if S['f'] is not None:
-                S['f'].close()
-        except Exception:
-            pass
-        S['f'] = None
+        old = S.get('path')
+        S['path'] = None
+        S['name'] = None
+        if old:
+            wq(old, '', True)
+            cam = old[:-6] + '.cam.jsonl' if old.endswith('.jsonl') else None
+            evt = old[:-6] + '.evt.jsonl' if old.endswith('.jsonl') else None
+            if cam:
+                wq(cam, '', True)
+            if evt:
+                wq(evt, '', True)
+        active_marker(False)
+        P['next'] = 0.0
+        P['lastsel'] = {}
+        P['pending'] = []
         S['newmeta'] = dict(S['meta'])
         S['pcol'] = {}
         S.update({'types': [], 'tidx': {}, 'ntypes': None, 'fac': None, 'facwritten': False, 'n': 0, 'demo': False})
@@ -376,35 +618,66 @@ def _lwtr_main():
                 return
             if not S['active']:
                 return
+            now = time.time()
             t = g.curtime
-            if t < S.get('lastt', 0.0) - 1.0:
+            prev_wall = S.get('wall')
+            prev_t = S.get('lastt', 0.0)
+            S['wall'] = now
+            if prev_wall is not None and now - prev_wall > 0.30 and abs(t - prev_t) < 0.20:
+                # the game thread stopped advancing for this long: logs the exact wall time and
+                # how many game seconds were lost, so a pause can be matched with a recording session
+                S['hitches'] += 1
+                if S['hitches'] <= 30:
+                    w('HITCH %.0f ms wall=%.1f game_t=%.2f' % ((now - prev_wall) * 1000.0, now, t))
+            if t < prev_t - 1.0:
                 # a new map/game started in the same session: begin a new trace file
                 reset_file()
                 if S.get('auto'):
                     S['label'] = mk_label()
                 S['next'] = t
             S['lastt'] = t
+            if S.get('path') is None and t >= S['next']:
+                open_file()
+            # camera/mouse/selection keyframes (5 Hz) are independent of the 1 Hz trace sample
+            if S.get('path') is not None and t >= P['next']:
+                P['next'] = t + 0.2
+                try:
+                    pov_sample(t)
+                except Exception:
+                    P['errs'] += 1
+                    if P['errs'] < 6:
+                        w('pov sample failed', traceback.format_exc().splitlines()[-1])
             if t < S['next']:
                 return
             S['next'] = t + S.get('dt', 5.0)
-            if S['f'] is None:
-                open_file()
             if os.path.exists('lw_demo.txt') and not S.get('demo') and t > 8.0:
                 S['demo'] = True
                 from gameinterface import engine as _en
                 dn = open('lw_demo.txt').read().strip() or 'lwdemo'
                 _en.ServerCommand('tv_record ' + dn + '\n')
                 w('tv_record sent', dn)
+            w0 = time.time()
             s = sample(t)
+            sms = (time.time() - w0) * 1000.0
+            S['smax'] = max(S.get('smax', 0.0), sms)
+            S['savg'] = (S.get('savg', 0.0) * S.get('sn', 0) + sms) / (S.get('sn', 0) + 1)
+            S['sn'] = S.get('sn', 0) + 1
+            if sms > 30.0 and S.get('slowlogs', 0) < 20:
+                S['slowlogs'] = S.get('slowlogs', 0) + 1
+                w('SLOW SAMPLE %.1f ms t=%.1f ents=%d' % (sms, t, len(s.get('e') or [])))
             if S.get('ntypes') != len(S['types']):
                 S['ntypes'] = len(S['types'])
                 s['types'] = list(S['types'])
             if S['newmeta']:
                 s['meta'] = S['newmeta']
                 S['newmeta'] = {}
-            S['f'].write(json.dumps(s) + '\n')
-            S['f'].flush()
+            if S.get('path'):
+                wq(S['path'], json.dumps(s) + chr(10))
             S['n'] += 1
+            if t - S.get('perft', 0.0) > 60.0:
+                S['perft'] = t
+                w('perf: samples %d avg %.1f ms max %.1f ms | hitches %d | orders %d | pov errs %d | writer errs %d'
+                  % (S.get('sn', 0), S.get('savg', 0.0), S.get('smax', 0.0), S.get('hitches', 0), P['orders'], P['errs'], W['errs']))
         except Exception:
             S['errs'] += 1
             if S['errs'] < 6:
@@ -461,6 +734,97 @@ def _lwtr_main():
                         w('client colour collector error', traceback.format_exc().splitlines()[-1])
             RegisterPerFrameMethod(cperframe)
             w('client colour collector registered')
+
+            # Exact local camera angles. The server cannot read pl.v_angle from Python, but the
+            # client can. Keyed by the trace name the server wrote to lw_trace_active.txt.
+            CP = {'last': 0.0, 'chk': 0.0, 'name': None, 'path': None, 'diag': 0, 'errs': 0}
+            def cpovframe():
+                try:
+                    now = time.time()
+                    wl = CP.get('wall')
+                    CP['wall'] = now
+                    if wl is not None and now - wl > 0.4 and CP.get('active'):
+                        w('CLIENT HITCH %.0f ms wall=%.1f' % ((now - wl) * 1000.0, now))
+                    if now - CP['last'] < 0.2:
+                        return
+                    CP['last'] = now
+                    if now - CP['chk'] >= 1.0:
+                        CP['chk'] = now
+                        try:
+                            with open(os.path.join(cwd, 'lw_trace_active.txt')) as f:
+                                CP['active'] = f.read().strip()
+                        except Exception:
+                            CP['active'] = ''
+                    nm = CP.get('active') or ''
+                    if not nm:
+                        if CP['path']:
+                            wq(CP['path'], '', True)
+                            CP['path'] = None
+                            CP['name'] = None
+                        return
+                    if nm != CP['name']:
+                        if CP['path']:
+                            wq(CP['path'], '', True)
+                        base = nm[:-6] if nm.endswith('.jsonl') else nm
+                        CP['path'] = os.path.join(cwd, 'traces', base + '.ccam.jsonl')
+                        mkfile(CP['path'])
+                        CP['name'] = nm
+                        w('client camera recording', nm)
+                    p = None
+                    for p_ in get_players():
+                        try:
+                            if p_.IsLocalPlayer():
+                                p = p_
+                                break
+                        except Exception:
+                            pass
+                        if p is None:
+                            p = p_
+                    if p is None:
+                        return
+                    try:
+                        o = int(p.GetOwnerNumber())
+                    except Exception:
+                        return
+                    if not o:
+                        return
+                    from vmath import QAngle
+                    va = QAngle(0.0, 0.0, 0.0)
+                    got = False
+                    try:
+                        from gameinterface import engine as _eng
+                        _eng.GetViewAngles(va)
+                        pitch, yaw = float(va.x), float(va.y)
+                        got = abs(pitch) > 0.01 or abs(yaw) > 0.01
+                    except Exception:
+                        pass
+                    if not got:
+                        try:
+                            a = p.GetAbsAngles()
+                            pitch, yaw = float(a.x), float(a.y)
+                            got = abs(pitch) > 1.0 or abs(yaw) > 1.0
+                        except Exception:
+                            pitch, yaw = 0.0, 0.0
+                    if not got:
+                        if CP['diag'] < 3:
+                            CP['diag'] += 1
+                            w('client camera: engine view angles unavailable, using server track')
+                        return      # leave it to the server track (auto yaw)
+                    pos = p.GetAbsOrigin()
+                    if CP['diag'] < 3:
+                        CP['diag'] += 1
+                        w('client camera sample owner', o, 'pos', (round(pos.x, 1), round(pos.y, 1)),
+                          'angles', (round(pitch, 1), round(yaw, 1)), 'exact', got)
+                    if CP['path']:
+                        wq(CP['path'], json.dumps({'t': round(float(gglob().curtime), 2), 'o': o,
+                                                   'c': [round(float(pos.x), 1), round(float(pos.y), 1), round(float(pos.z), 1),
+                                                         round(pitch, 1), round(yaw, 1)]}) + chr(10))
+                except Exception:
+                    CP['errs'] += 1
+                    if CP['errs'] < 6:
+                        w('client camera error', traceback.format_exc().splitlines()[-1])
+            RegisterPerFrameMethod(cpovframe)
+            w('client camera recorder registered')
         except Exception:
             w('client colour setup failed', traceback.format_exc().splitlines()[-1])
 
@@ -489,14 +853,34 @@ def _lwtr_main():
                 S['dt'] = 1.0
                 S['next'] = 0.0
                 S['lastt'] = 0.0
+                S['wall'] = None
+                S['hitches'] = 0
+                S['smax'] = 0.0
+                S['savg'] = 0.0
+                S['sn'] = 0
+                S['perft'] = 0.0
+                S['slowlogs'] = 0
                 S['active'] = True
                 say('recording started: %s (type lw_record_stop to finish)' % S['label'])
 
             def stop_rec():
-                nm = S.get('name') if S['f'] is not None else None
+                nm = S.get('name') if S.get('path') else None
+                S['active'] = False
+                say('recording stopped' + (': traces/%s' % nm if nm else '') +
+                    ' | samples %d avg %.1f ms max %.1f ms | hitches %d | orders %d'
+                    % (S.get('sn', 0), S.get('savg', 0.0), S.get('smax', 0.0), S.get('hitches', 0), P['orders']))
                 reset_file()
                 S['active'] = False
-                say('recording stopped' + (': traces/%s' % nm if nm else ''))
+
+            # Orders are fired after the server applied them; the arrow target is the mouse world position.
+            try:
+                from core.signals import post_orderunits
+                if not getattr(post_orderunits, '_lw_order_connected', False):
+                    post_orderunits.connect(on_order, weak=False)
+                    post_orderunits._lw_order_connected = True
+                    w('order recorder connected')
+            except Exception:
+                w('order recorder failed', traceback.format_exc().splitlines()[-1])
 
             @concommand('lw_record', 'start recording this game for replay (call again to stop)', 0, useweakref=False)
             def c_rec(args):

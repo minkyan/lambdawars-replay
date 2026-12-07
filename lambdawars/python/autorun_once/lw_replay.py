@@ -8,7 +8,9 @@
 #   lw_replay_play / lw_replay_pause / lw_replay_stop
 #   lw_replay_speed <x>     1 = real time
 #   lw_replay_seek <secs>   jump to game time (seconds)
-#   lw_replay_fog <0|owner> 0 = see everything, else only what that owner could see
+#   lw_replay_pov <owner>    follow a player: their camera, selection, order arrows and fog
+#                            (0 = free camera / all players, -1 = no fog)
+#   lw_replay_fog <0|owner> same as lw_replay_pov (kept for older panels)
 #   lw_replay_info
 # Test hook: lw_replay_auto.txt in the game folder holds a trace name; it is loaded at game time 20 and
 # played at speed 20, with stats in lw_replay.log.
@@ -19,7 +21,72 @@ def _lwrp_main():
     logp = os.path.join(cwd, 'lw_replay.log')
     R = {'samples': [], 'types': [], 'fac': {}, 'name': None, 't': 0.0, 'speed': 1.0, 'playing': False,
          'fog': 0, 'ghosts': {}, 'pairs': {}, 'last': None, 'errs': 0, 'stats': {}, 'models': {},
-         'zcache': {}, 'animmode': 0, 'gt0': 0.0, 'pcol': {}, 'gdt': 0.0, 'pinfo': {}, 'tmap': None, 'real': True, 'rpool': {}, 'rused': {}, 'rslots': {}, 'real_ids': set(), 'realfail': set(), 'omap': {}, 'uinfo': {}, 'selstats': None, 'selkind': 0, 'selyaw': 0, 'sel': None, 'selinfo': None, 'gl': [], 'lastclick': None, 'mouse_logged': False, 'astate': {}, 'aents': {}, 'dbg': [], 'dbgn': 0, 'seqcache': {}, 'arate': 1.0, 'fowm': None, 'created': 0, 'nomodel': {}, 'isserver': None}
+         'zcache': {}, 'animmode': 0, 'gt0': 0.0, 'pcol': {}, 'gdt': 0.0, 'pinfo': {}, 'tmap': None, 'real': True, 'rpool': {}, 'rused': {}, 'rslots': {}, 'real_ids': set(), 'realfail': set(), 'omap': {}, 'uinfo': {}, 'selstats': None, 'selkind': 0, 'selyaw': 0, 'sel': None, 'selinfo': None, 'gl': [], 'lastclick': None, 'mouse_logged': False, 'astate': {}, 'aents': {}, 'dbg': [], 'dbgn': 0, 'seqcache': {}, 'arate': 1.0, 'fowm': None, 'created': 0, 'nomodel': {}, 'isserver': None,
+         'pov': 0, 'povname': None, 'cam': {}, 'ccam': {}, 'camok': {}, 'seltrk': {}, 'mousetrk': {}, 'evts': [], 'fb_cam': {}, 'shown_ents': [], 'tracepath': None, 'state_active': False,
+         'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None}
+
+    # state file is written from a background thread: a slow disk/AV scan can never stop the game thread
+    SW = {'q': None, 'thread': None, 'errs': 0}
+    def state_writer_start():
+        try:
+            import queue as _queue, threading as _threading
+        except Exception:
+            return False
+        try:
+            SW['q'] = _queue.Queue(maxsize=8)
+            def run():
+                while True:
+                    item = SW['q'].get()
+                    if item is None:
+                        break
+                    tmp, final, data = item
+                    ok = False
+                    for _try in range(20):
+                        try:
+                            with open(tmp, 'w') as f:
+                                f.write(data)
+                            os.replace(tmp, final)
+                            ok = True
+                            break
+                        except Exception:
+                            try:
+                                time.sleep(0.01)
+                            except Exception:
+                                pass
+                    if not ok:
+                        SW['errs'] += 1
+            th = _threading.Thread(target=run)
+            try:
+                th.daemon = True
+            except Exception:
+                pass
+            th.start()
+            SW['thread'] = th
+            return True
+        except Exception:
+            return False
+    state_writer_start()
+
+    def state_write(tmp, final, data):
+        if SW['q'] is not None:
+            try:
+                try:
+                    SW['q'].put_nowait((tmp, final, data))
+                except Exception:
+                    try:
+                        SW['q'].get_nowait()
+                    except Exception:
+                        pass
+                    SW['q'].put_nowait((tmp, final, data))
+                return
+            except Exception:
+                pass
+        try:
+            with open(tmp, 'w') as f:
+                f.write(data)
+            os.replace(tmp, final)
+        except Exception:
+            SW['errs'] += 1
 
     def w(*a):
         try:
@@ -27,6 +94,8 @@ def _lwrp_main():
                 f.write('%.1f ' % time.time() + ' '.join(str(x) for x in a) + '\n')
         except Exception:
             pass
+
+    w('state file writer: %s' % ('background' if SW['q'] is not None else 'synchronous (threading unavailable)'))
 
     def gglob():
         for mod in ('gamerules', 'srcbuiltins', 'gameinterface', 'builtins'):
@@ -90,6 +159,9 @@ def _lwrp_main():
         if path is None:
             say('trace not found: ' + name)
             return False
+        if R.get('pov'):
+            restore_local()
+        capture_local()
         opener = gzip.open if path.endswith('.gz') else open
         samples, types, fac = [], [], {}
         pinfo, tmap, pcol, gt0v = {}, None, {}, [0.0]
@@ -133,8 +205,11 @@ def _lwrp_main():
         clear_ghosts()
         real_clear()
         R.update({'gt0': gt0v[0], 'pcol': pcol, 'pinfo': pinfo, 'tmap': tmap, 'fog': 0, 'omap': {}, 'samples': samples, 'types': types, 'fac': fac, 'name': name, 't': samples[0]['t'], 'playing': False,
-                  'pairs': {}, 'seen': {}, 'last': None})
-        say('loaded %s: %d samples, %.0f s, factions %s' % (name, len(samples), samples[-1]['t'], json.dumps(fac)))
+                  'pairs': {}, 'seen': {}, 'last': None, 'pov': 0, 'povname': None, 'tracepath': path, 'state_active': True,
+                  'shown_ents': [], 'fired': set(), 'rest': 0.0, 'stats': dict(R.get('stats') or {}, dirty=True)})
+        load_pov_files()
+        say('loaded %s: %d samples, %.0f s, factions %s | POV: %s' % (name, len(samples), samples[-1]['t'], json.dumps(fac),
+            ', '.join('%s=%d' % (p[0], p[1]) for p in players()) or 'none'))
         setcvar('sv_cheats', 1)
         setcvar('sv_fogofwar', 1)
         R['playing'] = True
@@ -534,9 +609,9 @@ def _lwrp_main():
 
     # ------------------------------------------------------------ real (frozen, invulnerable) game units
     def game_owner(trace_owner):
-        """Map a trace owner to a game owner. The viewed faction (fog view, else the first one) becomes the local
+        """Map a trace owner to a game owner. The viewed player (POV, else everyone) becomes the local
         player's own owner, so the game's native fog of war, minimap and selection work from its point of view.
-        The other factions get other owner numbers."""
+        In POV mode every other player gets a distinct owner number, so their fog is not mixed in."""
         if trace_owner in R['omap']:
             return R['omap'][trace_owner]
         loc = None
@@ -551,22 +626,26 @@ def _lwrp_main():
         if loc is None:
             return None
         tos = sorted(set(int(k) for k in R['fac'].keys()))
+        if not tos:
+            try:
+                tos = sorted(set(int(r[0]) for smp in R['samples'] for r in smp['e'] if r[0]))
+            except Exception:
+                tos = []
         R['omap'] = {}
-        if not R['fog']:
-            # all players: everybody shares the local owner, so the fog shows the combined vision of everyone
+        view = R['fog']
+        if not view or view == -1:
+            # all players / no fog: everybody shares the local owner (union of vision, or everything visible)
             for to in tos:
                 R['omap'][to] = loc
-            view = None
         else:
-            view = R['fog'] if R['fog'] in tos else (tos[0] if tos else None)
-            tk = teams()
+            if view not in tos and tos:
+                view = tos[0]
             spare = [o for o in (3, 4, 5, 6, 7, 8, 2) if o != loc]
-            tmap_ = {tk.get(view): loc}
             for to in tos:
-                k = tk.get(to)
-                if k not in tmap_:
-                    tmap_[k] = spare.pop(0) if spare else loc
-                R['omap'][to] = tmap_[k]
+                if to == view:
+                    R['omap'][to] = loc
+                else:
+                    R['omap'][to] = spare.pop(0) if spare else loc
         w('owner map', R['omap'], 'local owner', loc, 'view', view)
         return R['omap'].get(trace_owner)
 
@@ -621,6 +700,252 @@ def _lwrp_main():
                     out.append(('Team %d' % tnum, g[0]))
                 else:
                     out.append((str(R['fac'].get(str(g[0]), 'team')).capitalize() + ' team', g[0]))
+        return out
+
+    # ------------------------------------------------------------ player point of view (camera / selection / orders)
+    def players():
+        """[(name, owner)] for the POV buttons. Works for old traces without a player info header."""
+        tos = sorted(set(int(k) for k in R['fac'].keys()))
+        if not tos:
+            try:
+                tos = sorted(set(int(r[0]) for r in R['samples'][0]['e'] if r[0]))
+            except Exception:
+                tos = []
+        out = []
+        for o in tos:
+            if not o:
+                continue
+            pi = R['pinfo'].get(str(o)) or {}
+            fac = str(R['fac'].get(str(o), '')).capitalize()
+            nm = pi.get('name') or (('%s player %d' % (fac, o)) if fac else ('Player %d' % o))
+            out.append((str(nm), o))
+        return out
+
+    def is_cpu(owner):
+        try:
+            return bool((R['pinfo'].get(str(owner)) or {}).get('cpu'))
+        except Exception:
+            return False
+
+    def cam_track(owner):
+        if is_cpu(owner):
+            return fallback_cam(owner)      # AI players have no meaningful camera entity; follow their army
+        return R['cam'].get(owner) or fallback_cam(owner)
+
+    def pov_name(owner):
+        if owner == -1:
+            return 'no fog'
+        if not owner:
+            return 'all players'
+        for nm, o in players():
+            if o == owner:
+                return nm
+        return 'player %s' % owner
+
+    def pov_base(path):
+        b = path or ''
+        if b.endswith('.gz'):
+            b = b[:-3]
+        if b.endswith('.jsonl'):
+            b = b[:-6]
+        return b
+
+    def _trk_idx(lst, t):
+        lo, hi = 0, len(lst) - 1
+        if hi < 0:
+            return -1
+        if t <= lst[0][0]:
+            return 0
+        if t >= lst[-1][0]:
+            return hi
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if lst[mid][0] <= t:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    def load_pov_files():
+        """Load <trace>.cam/.evt (server) and <trace>.ccam (client exact view angles)."""
+        R['cam'] = {}
+        R['ccam'] = {}
+        R['camok'] = {}
+        R['seltrk'] = {}
+        R['mousetrk'] = {}
+        R['evts'] = []
+        R['fb_cam'] = {}
+        base = pov_base(R.get('tracepath'))
+        if not base:
+            return
+        cam = {}
+        cc = {}
+        for suffix, iscc in (('.cam.jsonl', False), ('.ccam.jsonl', True)):
+            path = base + suffix
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, 'rt', errors='replace') as f:
+                    for line in f:
+                        try:
+                            d = json.loads(line)
+                        except Exception:
+                            continue
+                        try:
+                            t = float(d.get('t', 0.0))
+                        except Exception:
+                            continue
+                        if iscc or d.get('p') is None:
+                            o = d.get('o')
+                            c = d.get('c')
+                            if o is not None and c is not None and len(c) >= 5:
+                                cc.setdefault(int(o), []).append((t, float(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4])))
+                            continue
+                        for k, v in (d.get('p') or {}).items():
+                            try:
+                                o = int(k)
+                            except Exception:
+                                continue
+                            c = v.get('c')
+                            if c is not None and len(c) >= 5:
+                                cam.setdefault(o, []).append((t, float(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4])))
+                            if 's' in v:
+                                R['seltrk'].setdefault(o, []).append((t, v.get('s') or []))
+                            m = v.get('m')
+                            if m is not None and len(m) >= 2:
+                                R['mousetrk'].setdefault(o, []).append((t, (float(m[0]), float(m[1]))))
+            except Exception:
+                w('POV read failed', path, traceback.format_exc().splitlines()[-1])
+        for o, lst in cc.items():
+            if lst:
+                merged = {}
+                for r in cam.get(o, []):
+                    merged[round(r[0], 1)] = r
+                for r in lst:
+                    merged[round(r[0], 1)] = r      # client exact angles win where both exist
+                cam[o] = list(merged.values())
+                if any(abs(r[4]) > 1.0 or abs(r[5]) > 1.0 for r in lst):
+                    R['camok'][o] = True
+        for o, lst in cam.items():
+            lst.sort(key=lambda r: r[0])
+            R['cam'][o] = lst
+            if o not in R['camok']:
+                R['camok'][o] = any(abs(r[4]) > 1.0 or abs(r[5]) > 1.0 for r in lst)
+        for k in ('seltrk', 'mousetrk'):
+            for o, lst in R[k].items():
+                lst.sort(key=lambda r: r[0])
+        path = base + '.evt.jsonl'
+        if os.path.isfile(path):
+            try:
+                with open(path, 'rt', errors='replace') as f:
+                    for line in f:
+                        try:
+                            d = json.loads(line)
+                            d['t'] = float(d.get('t', 0.0))
+                            R['evts'].append(d)
+                        except Exception:
+                            continue
+            except Exception:
+                w('event read failed', path, traceback.format_exc().splitlines()[-1])
+            R['evts'].sort(key=lambda e: e['t'])
+        w('POV loaded: cam owners %s events %d exact %s' % (sorted(R['cam'].keys()), len(R['evts']), sorted(R['camok'].keys())))
+
+    def fallback_cam(owner):
+        """Old traces have no camera file: follow the player's unit centroid at trace sample times."""
+        c = R['fb_cam'].get(owner)
+        if c is not None:
+            return c
+        out = []
+        for smp in R['samples']:
+            xs = ys = 0.0
+            n = 0
+            for r in smp['e']:
+                if r[0] == owner and r[1] != 2:
+                    xs += r[3]
+                    ys += r[4]
+                    n += 1
+            if n:
+                out.append((smp['t'], xs / n, ys / n, 0.0, 0.0, 0.0))
+        R['fb_cam'][owner] = out
+        return out
+
+    def sel_at(owner, t):
+        lst = R['seltrk'].get(owner)
+        if not lst:
+            return []
+        if lst[0][0] > t + 0.25:
+            return []
+        return (lst[_trk_idx(lst, t)][1] or [])
+
+    def mouse_at(owner, t):
+        lst = R['mousetrk'].get(owner)
+        if not lst:
+            return None
+        if lst[0][0] > t + 0.25:
+            return None
+        return lst[_trk_idx(lst, t)][1]
+
+    def auto_yaw(owner, x, y, t, lst, i):
+        """Best guess when the trace has no real view angles: look at the selection, else where it is going."""
+        s = sel_at(owner, t)
+        if s:
+            cx = sum(p[0] for p in s) / float(len(s))
+            cy = sum(p[1] for p in s) / float(len(s))
+            d = math.sqrt((cx - x) ** 2 + (cy - y) ** 2)
+            if d > 64.0:
+                return math.degrees(math.atan2(cy - y, cx - x))
+        if i + 1 < len(lst):
+            nx, ny = lst[i + 1][1], lst[i + 1][2]
+            if math.sqrt((nx - x) ** 2 + (ny - y) ** 2) > 48.0:
+                return math.degrees(math.atan2(ny - y, nx - x))
+        fb = fallback_cam(owner)
+        if fb:
+            j = _trk_idx(fb, t)
+            fx, fy = fb[j][1], fb[j][2]
+            if math.sqrt((fx - x) ** 2 + (fy - y) ** 2) > 80.0:
+                return math.degrees(math.atan2(fy - y, fx - x))
+        return None
+
+    def cam_at(owner, t):
+        lst = cam_track(owner)
+        if not lst:
+            return None
+        i = _trk_idx(lst, t)
+        j = min(i + 1, len(lst) - 1)
+        a, b = lst[i], lst[j]
+        span = max(0.01, b[0] - a[0])
+        f = max(0.0, min(1.0, (t - a[0]) / span))
+        x = lerp(a[1], b[1], f)
+        y = lerp(a[2], b[2], f)
+        z = lerp(a[3], b[3], f)
+        pitch = lerp(a[4], b[4], f)
+        yaw = lerp_ang(a[5], b[5], f)
+        if (not R['camok'].get(owner)) or abs(pitch) < 1.0:
+            wy = auto_yaw(owner, x, y, t, lst, i)
+            if wy is not None:
+                yaw = wy
+            if abs(pitch) < 1.0:
+                pitch = 50.0
+        return (x, y, z, pitch, yaw)
+
+    def cam_window(owner, t, back=2.0, ahead=15.0):
+        lst = cam_track(owner)
+        if not lst:
+            return []
+        i = _trk_idx(lst, t - back)
+        out = []
+        while i < len(lst) and lst[i][0] <= t + ahead and len(out) < 100:
+            a = lst[i]
+            pitch = a[4]
+            yaw = a[5]
+            if (not R['camok'].get(owner)) or abs(pitch) < 1.0:
+                wy = auto_yaw(owner, a[1], a[2], a[0], lst, i)
+                if wy is not None:
+                    yaw = wy
+                if abs(pitch) < 1.0:
+                    pitch = 50.0
+            out.append([round(a[0], 2), a[1], a[2], a[3], pitch, yaw])
+            i += 1
         return out
 
     def is_ours(u):
@@ -836,6 +1161,109 @@ def _lwrp_main():
                 pass
         return []
 
+    def local_player():
+        ps = local_players()
+        return ps[0] if ps else None
+
+    def local_owner():
+        if R.get('loc'):
+            return R['loc']
+        p = local_player()
+        try:
+            o = p.GetOwnerNumber()
+        except Exception:
+            o = None
+        if o:
+            R['loc'] = o
+        return o
+
+    RESOURCES = ('requisition', 'scrap', 'power')
+    def set_local_faction(fac):
+        if not fac:
+            return
+        p = local_player()
+        if p is None:
+            return
+        try:
+            if p.GetFaction() != fac:
+                p.ChangeFaction(fac)
+                w('HUD faction ->', fac)
+        except Exception:
+            w('faction change failed', traceback.format_exc().splitlines()[-1])
+        try:
+            from playermgr import dbplayers
+            o = local_owner()
+            if o and dbplayers[o].faction != fac:
+                dbplayers[o].faction = fac
+        except Exception:
+            pass
+
+    def capture_local():
+        """Remember the sandbox faction/resources so free view can put them back."""
+        p = local_player()
+        o = local_owner()
+        if p is None or not o:
+            return
+        try:
+            R['origfac'] = p.GetFaction()
+        except Exception:
+            R['origfac'] = None
+        try:
+            from core.resources import resources, resourcecaps
+            R['origres'] = [int(resources[o][n]) for n in RESOURCES]
+            R['origcaps'] = [int(resourcecaps[o][n]) for n in RESOURCES]
+        except Exception:
+            R['origres'] = None
+            R['origcaps'] = None
+
+    def restore_local():
+        if R.get('origfac'):
+            set_local_faction(R['origfac'])
+        o = local_owner()
+        if o and R.get('origres'):
+            try:
+                from core.resources import SetResource, resources, resourcecaps
+                for n, v in zip(RESOURCES, R['origres']):
+                    if resources[o][n] != v:
+                        SetResource(o, n, v)
+                if R.get('origcaps'):
+                    for n, v in zip(RESOURCES, R['origcaps']):
+                        resourcecaps[o][n] = v
+            except Exception:
+                pass
+
+    def apply_pov_resources(smp):
+        """Show the followed player's recorded resource amounts in the native HUD."""
+        o = R['pov']
+        if not o or o < 0:
+            return
+        now = time.time()
+        if now - R.get('rest', 0.0) < 0.2:
+            return
+        R['rest'] = now
+        try:
+            row = (smp.get('p') or {}).get(str(o)) or {}
+            res = row.get('res')
+            if not res or len(res) < 3:
+                return
+            loc = local_owner()
+            if not loc:
+                return
+            from core.resources import SetResource, resources, resourcecaps
+            for n, v in zip(RESOURCES, res):
+                if v is None:
+                    continue
+                v = int(round(float(v)))
+                if resources[loc][n] != v:
+                    SetResource(loc, n, v)
+                # the trace has no caps; hide the sandbox caps so the numbers are not misleading
+                if resourcecaps[loc][n] != 0:
+                    resourcecaps[loc][n] = 0
+        except Exception:
+            if not R.get('reserr'):
+                R['reserr'] = True
+                w('pov resources failed', traceback.format_exc().splitlines()[-1])
+
     def mouse_pos(p, pressed):
         """World position under the player's mouse (x, y) or None. Logs the object once to find the right attribute."""
         try:
@@ -932,6 +1360,36 @@ def _lwrp_main():
                 R['ringerr'] = True
                 w('ring failed', traceback.format_exc().splitlines()[-1])
 
+    def fire_pov_events():
+        """Play the game's own right-click particle for move orders issued by the followed player."""
+        o = R['pov']
+        if not o or o < 0 or not R['samples'] or not R['evts']:
+            return
+        t = R['t']
+        fired = R.setdefault('fired', set())
+        for ev in R['evts']:
+            et = ev.get('t', 0.0)
+            if et > t + 0.05:
+                break
+            if et < t - 0.5:
+                continue
+            if int(ev.get('o', 0)) != o:
+                continue
+            key = (o, round(et, 2))
+            if key in fired:
+                continue
+            fired.add(key)
+            try:
+                from particles import DispatchParticleEffect
+                from vmath import Vector, QAngle
+                x, y = float(ev.get('x', 0.0)), float(ev.get('y', 0.0))
+                z = ground_z(x, y)
+                DispatchParticleEffect('clicked_default', Vector(x, y, z), QAngle(0.0, 0.0, 0.0))
+            except Exception:
+                if not R.get('pverr'):
+                    R['pverr'] = True
+                    w('order particle failed', traceback.format_exc().splitlines()[-1])
+
     def poll_click():
         return      # native selection only (real units); the invented ghost picking is disabled
         for p in local_players():
@@ -966,11 +1424,13 @@ def _lwrp_main():
         a, b = S[i], S[i + 1]
         span = max(0.01, b['t'] - a['t'])
         f = min(1.0, max(0.0, (t - a['t']) / span))
+        if R['pov'] > 0:
+            apply_pov_resources(a)
         pairs = match(i)
         vo = a.get('vo') or []
         fogo = R['fog']
-        tk_ = teams() if fogo else {}
-        fbits = [vo.index(o) for o in vo if tk_.get(o) == tk_.get(fogo)] if fogo else []
+        nofog = (fogo == -1)
+        fbits = [vo.index(fogo)] if (fogo and fogo > 0 and fogo in vo) else []
         fogi = fbits[0] if fbits else -1
         used = {}
         pts = []
@@ -1021,18 +1481,19 @@ def _lwrp_main():
                     moving = False
                     gait = 'idle'
             show = True
-            if not fogo and vo:
-                m = src[7] if len(src) > 7 else -1
-                if m >= 0 and kind == 0:
-                    show = m != 0           # all players: only what somebody could see
-            if fogo and tk_.get(owner) != tk_.get(fogo):
-                m = src[7] if len(src) > 7 else -1
+            m = src[7] if len(src) > 7 else -1
+            if nofog:
+                show = True                               # no fog: show the whole map
+            elif fogo and fogo > 0:
+                show = not vo                              # old traces have no visibility masks
                 if m >= 0 and fogi >= 0:
-                    show = any(((m >> b_) & 1) == 1 for b_ in fbits)
-                    if not show and kind == 1:      # buildings stay known once seen
-                        st_ = seen_table(fogo).get((owner, tname, int(x) // 16, int(y) // 16))
-                        if st_ is not None and st_ <= t:
-                            show = True
+                    show = ((m >> fogi) & 1) != 0         # exactly this player's vision
+                if not show and kind == 1:                # buildings stay known once seen
+                    st_ = seen_table(fogo).get((owner, tname, int(x) // 16, int(y) // 16))
+                    if st_ is not None and st_ <= t:
+                        show = True
+            elif vo and m >= 0 and kind == 0:
+                show = m != 0                             # all players: only what somebody could see
             if show:
                 pts.append([int(x), int(y), owner, kind])
                 zz = ground_z(x, y)
@@ -1104,20 +1565,26 @@ def _lwrp_main():
 
     def write_state(force=False):
         nowr = time.time()
+        if not force and not R.get('state_active'):
+            return              # no replay: do not touch the disk every 0.2 s during normal games
         if not force and nowr - R.get('state_t', 0) < 0.2:
             return
         R['state_t'] = nowr
         try:
             S = R['samples']
+            pov = R['pov']
             d = {'loaded': bool(S), 'name': R['name'], 't': round(R['t'], 1), 'total': round(S[-1]['t'], 1) if S else 0,
                  'start': round(S[0]['t'], 1) if S else 0, 'playing': R['playing'], 'speed': R['speed'], 'fog': R['fog'],
                  'fac': R['fac'], 'vo': (S[0].get('vo') if S else None) or [], 'stamp': nowr,
                  'pts': R.get('pts', []), 'bounds': R.get('bounds'), 'seltext': R.get('selinfo'), 'sel': R.get('selstats'),
-                 'views': views() if S else [], 'fogname': ('all players' if not R['fog'] else ([v[0] for v in views() if teams().get(v[1]) == teams().get(R['fog'])] or [str(R['fog'])])[0])}
+                 'views': views() if S else [], 'players': players() if S else [],
+                 'pov': pov, 'povname': pov_name(pov) if S else None,
+                 'povsel': (sel_at(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'cam': (cam_window(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'fogname': pov_name(R['fog'])}
             tmp = os.path.join(cwd, 'lw_replay_state_%d.tmp' % os.getpid())
-            with open(tmp, 'w') as f:
-                json.dump(d, f)
-            os.replace(tmp, os.path.join(cwd, 'lw_replay_state_%d.json' % os.getpid()))
+            final = os.path.join(cwd, 'lw_replay_state_%d.json' % os.getpid())
+            state_write(tmp, final, json.dumps(d))
         except Exception:
             R['errs'] += 1
 
@@ -1225,6 +1692,9 @@ def _lwrp_main():
                 mapnow = ''
             if R['last'] is not None and (now < R['last'] - 1.0 or (mapnow and R.get('mapname') and mapnow != R['mapname'])):
                 # a new map/game started: the old ghost entities are gone, drop everything without touching them
+                restore_local()
+                R['fired'] = set()
+                R['loc'] = None
                 R['ghosts'] = {}
                 R['aents'] = {}
                 R['astate'] = {}
@@ -1238,8 +1708,21 @@ def _lwrp_main():
                 R['gl'] = []
                 R['pts'] = []
                 R['last'] = None
+                R['pov'] = 0
+                R['povname'] = None
+                R['cam'] = {}
+                R['ccam'] = {}
+                R['camok'] = {}
+                R['seltrk'] = {}
+                R['mousetrk'] = {}
+                R['evts'] = []
+                R['fb_cam'] = {}
+                R['shown_ents'] = []
+                R['tracepath'] = None
+                R['stats']['dirty'] = True
                 w('new map/game detected (%s -> %s): replay unloaded' % (R.get('mapname'), mapnow))
                 write_state(True)
+                R['state_active'] = False
             if mapnow:
                 R['mapname'] = mapnow
             dt = 0.0 if R['last'] is None else max(0.0, min(0.2, now - R['last']))
@@ -1262,7 +1745,6 @@ def _lwrp_main():
                         R['auto_t0'] = time.time()
                 except Exception:
                     w('auto failed', traceback.format_exc())
-            write_state()
             if not R['samples']:
                 return
             if now - R.get('clock_t', -9.0) > 0.2:
@@ -1351,6 +1833,13 @@ def _lwrp_main():
             elif R['stats'].get('dirty') or R['sel'] is not None:
                 R['stats']['dirty'] = False
                 render()
+            if R.get('pov'):
+                try:
+                    fire_pov_events()
+                except Exception:
+                    if R['errs'] < 8:
+                        w('pov events failed', traceback.format_exc().splitlines()[-1])
+            write_state()
         except Exception:
             R['errs'] += 1
             if R['errs'] < 6:
@@ -1372,7 +1861,8 @@ def _lwrp_main():
         def trace_files():
             base = os.path.join(cwd, 'traces')
             try:
-                fs = [f for f in os.listdir(base) if f.endswith('.jsonl') or f.endswith('.jsonl.gz')]
+                fs = [f for f in os.listdir(base) if (f.endswith('.jsonl') or f.endswith('.jsonl.gz'))
+                      and not (f.endswith('.cam.jsonl') or f.endswith('.evt.jsonl') or f.endswith('.ccam.jsonl'))]
             except Exception:
                 return []
             fs.sort(key=lambda f: os.path.getmtime(os.path.join(base, f)), reverse=True)
@@ -1421,6 +1911,7 @@ def _lwrp_main():
             if is_server() and R['samples']:
                 if R['t'] >= R['samples'][-1]['t']:
                     R['t'] = R['samples'][0]['t']
+                    R['fired'] = set()
                 R['playing'] = True
                 set_rate(min(4.0, max(0.25, R['speed'])))
                 write_state(True)
@@ -1472,6 +1963,17 @@ def _lwrp_main():
                 R['playing'] = False
                 clear_ghosts()
                 real_clear()
+                restore_local()
+                R['pov'] = 0
+                R['fog'] = 0
+                R['cam'] = {}
+                R['seltrk'] = {}
+                R['mousetrk'] = {}
+                R['evts'] = []
+                R['shown_ents'] = []
+                R['fired'] = set()
+                write_state(True)
+                R['state_active'] = False
         R['k4'] = c_stop
 
         @concommand('lw_replay_speed', 'lw_replay_speed <multiplier>', 0, useweakref=False)
@@ -1495,33 +1997,89 @@ def _lwrp_main():
                     t = 0.0
                 R['t'] = min(R['samples'][-1]['t'], max(R['samples'][0]['t'], t))
                 R['seek_frames'] = 3
+                R['fired'] = set()
                 R['stats']['dirty'] = True
                 write_state(True)
                 say('time %.0f s' % R['t'])
         R['k6'] = c_seek
 
-        @concommand('lw_replay_fog', 'lw_replay_fog <0 = see all | owner number>', 0, useweakref=False)
-        def c_fog(args):
-            try:
-                R['fog'] = int(arg(args, 1, '0'))
-            except Exception:
-                R['fog'] = 0
+        def rebuild_view():
+            R['sel'] = None
+            R['selinfo'] = None
+            R['selstats'] = None
+            R['omap'] = {}
+            real_clear()            # re-create units under the new viewpoint's owner
             R['stats']['dirty'] = True
-            if R['real']:
-                real_clear()        # re-create the units under the new viewpoint's owner
-                R['omap'] = {}
-                setcvar('sv_fogofwar', 1)
+            R['seek_frames'] = 2
+            try:
+                setcvar('sv_fogofwar', 0 if R['fog'] == -1 else 1)
+            except Exception:
+                pass
+
+        def set_pov(owner):
+            """Follow a player: camera, mirrored selection (native HUD/build menu), faction,
+            resources and fog. 0 = free camera + all players fog."""
+            if owner > 0 and owner not in [o for _, o in players()]:
+                say('unknown player owner %d (use lw_replay_info)' % owner)
+                return
+            old = R.get('pov') or 0
+            R['pov'] = owner if owner > 0 else 0
+            R['povname'] = pov_name(owner) if owner > 0 else None
+            R['fog'] = owner if owner > 0 else 0
+            R['fired'] = set()
+            if owner > 0:
+                set_local_faction(R['fac'].get(str(owner)))
+            elif old:
+                restore_local()
+            rebuild_view()
             write_state(True)
-            say('view: %s' % (R['fog'] or 'all players'))
+            say('Player POV: %s' % pov_name(owner))
+
+        def set_fog(owner):
+            """Fog only; does not move the camera or change the followed player."""
+            R['fog'] = owner if owner > 0 else (0 if owner == 0 else -1)
+            R['fired'] = set()
+            rebuild_view()
+            write_state(True)
+            say('fog: %s' % pov_name(R['fog']))
+
+        def c_int(args, i, default=0):
+            try:
+                return int(arg(args, i, str(default)))
+            except Exception:
+                return default
+
+        @concommand('lw_replay_fog', 'lw_replay_fog <0 = all players | owner = that player vision | -1 = no fog>', 0, useweakref=False)
+        def c_fog(args):
+            if is_server():
+                set_fog(c_int(args, 1, 0))
         R['k7'] = c_fog
+
+        @concommand('lw_replay_pov', 'lw_replay_pov <owner|name>: follow a player (camera, selection, HUD, fog), 0 = free camera', 0, useweakref=False)
+        def c_pov(args):
+            if not is_server():
+                return
+            s = arg(args, 1, '0').strip()
+            try:
+                set_pov(int(s))
+                return
+            except Exception:
+                pass
+            for nm, o in players():
+                if s and s.lower() in nm.lower():
+                    set_pov(o)
+                    return
+            say('unknown player: %s (use lw_replay_info for owner numbers)' % s)
+        R['k14'] = c_pov
 
         @concommand('lw_replay_info', 'show replay status', 0, useweakref=False)
         def c_info(args):
             if not R['samples']:
                 say('no replay loaded')
                 return
-            say('%s t=%.0f/%.0f speed %.2f playing %s fog %s ghosts created %d owners %s' % (R['name'], R['t'], R['samples'][-1]['t'], R['speed'],
-                R['playing'], R['fog'] or 'off', R['created'], json.dumps(R['fac'])))
+            say('%s t=%.0f/%.0f speed %.2f playing %s pov %s fog %s ghosts created %d' % (R['name'], R['t'], R['samples'][-1]['t'], R['speed'],
+                R['playing'], R['pov'] or 'free', R['fog'] or 'off', R['created']))
+            say('POV owners: ' + ', '.join('%s=%d' % (p[0], p[1]) for p in players()))
         R['k8'] = c_info
         w('commands registered')
     except Exception:
