@@ -12,6 +12,7 @@ def _lwtr_main():
     from srcbuiltins import RegisterPerFrameMethod
     cwd = os.getcwd()
     armed = os.path.exists(os.path.join(cwd, 'tune.flag'))
+    autoarm = os.path.exists(os.path.join(cwd, 'lw_record_auto.flag'))
     logp = os.path.join(cwd, 'lw_trace.log')
     dt_ = 5.0
     for fl, v in (('tracefast1.flag', 1.0), ('tracefast2.flag', 2.0)):
@@ -24,7 +25,7 @@ def _lwtr_main():
     except Exception:
         pass
     S = {'active': armed, 'label': None, 'dt': dt_, 'meta': {}, 'newmeta': {}, 'next': dt_, 'errs': 0, 'types': [], 'tidx': {}, 'f': None, 'path': None, 'bounds': None, 'n': 0,
-         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0, 'manual': False, 'hadunits': False}
+         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0, 'manual': False, 'hadunits': False, 'autoarm': autoarm}
     # ---- background file writer: the game thread only formats lines, disk latency never stops the game
     W = {'q': None, 'thread': None, 'files': {}, 'fallback': {}, 'errs': 0}
     def writer_start():
@@ -643,10 +644,15 @@ def _lwtr_main():
             g = gglob()
             if g is None:
                 return
+            t = g.curtime
             if not S['active']:
+                if S.get('autoarm') and t > 1.0:
+                    try:
+                        start_rec(auto=True)
+                    except Exception:
+                        w('auto record start failed', traceback.format_exc().splitlines()[-1])
                 return
             now = time.time()
-            t = g.curtime
             prev_wall = S.get('wall')
             prev_t = S.get('lastt', 0.0)
             S['wall'] = now
@@ -883,7 +889,7 @@ def _lwtr_main():
                 except Exception:
                     return default
 
-            def start_rec():
+            def start_rec(auto=False):
                 reset_file()
                 S['label'] = mk_label()
                 S['auto'] = True
@@ -897,7 +903,8 @@ def _lwtr_main():
                 S['sn'] = 0
                 S['perft'] = 0.0
                 S['slowlogs'] = 0
-                S['manual'] = True
+                S['manual'] = not auto
+                S['autoarm'] = auto
                 S['hadunits'] = False
                 S['active'] = True
                 say('recording started: %s (type lw_record_stop to finish)' % S['label'])
@@ -908,8 +915,16 @@ def _lwtr_main():
                 say('recording stopped' + (': traces/%s' % nm if nm else '') +
                     ' | samples %d avg %.1f ms max %.1f ms | hitches %d | orders %d'
                     % (S.get('sn', 0), S.get('savg', 0.0), S.get('smax', 0.0), S.get('hitches', 0), P['orders']))
+                wasauto = S.get('autoarm')
                 reset_file()
                 S['active'] = False
+                S['autoarm'] = False
+                if wasauto:
+                    try:
+                        os.remove(os.path.join(cwd, 'lw_record_auto.flag'))
+                    except Exception:
+                        pass
+                    say('automatic recording disabled')
 
             # Orders are fired after the server applied them; the arrow target is the mouse world position.
             try:
@@ -933,6 +948,30 @@ def _lwtr_main():
             def c_recstop(args):
                 stop_rec()
             S['k2'] = c_recstop
+
+            @concommand('lw_record_auto', 'toggle automatic recording of every game (persists across restarts)', 0, useweakref=False)
+            def c_recauto(args):
+                flag = os.path.join(cwd, 'lw_record_auto.flag')
+                if os.path.exists(flag):
+                    try:
+                        os.remove(flag)
+                    except Exception:
+                        pass
+                    S['autoarm'] = False
+                    if S['active'] and not S['manual']:
+                        stop_rec()
+                    say('automatic recording OFF')
+                else:
+                    try:
+                        open(flag, 'w').close()
+                    except Exception:
+                        say('could not create lw_record_auto.flag')
+                        return
+                    S['autoarm'] = True
+                    if not S['active']:
+                        start_rec(auto=True)
+                    say('automatic recording ON (every game until lw_record_stop)')
+            S['k3'] = c_recauto
             w('trace commands registered')
     except Exception:
         w('command registration failed', traceback.format_exc())
