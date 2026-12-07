@@ -56,7 +56,7 @@ offset), `pcol` (owner to team colour, newest wins; 0-255).
 ### POV sidecar files
 Next to `<trace>.jsonl`:
 
-* `<trace>.cam.jsonl` — `{t, p:{owner:{c:[x,y,z,pitch,yaw], s:[[x,y],...], m:[x,y]}}}`
+* `<trace>.cam.jsonl` — `{t, p:{owner:{c:[x,y,z,pitch,yaw], s:[[x,y],...], i:[entity indices], m:[x,y]}}}`
   camera/mouse/selection keyframes at 5 Hz.
 * `<trace>.evt.jsonl` — `{t, o, x, y, s:[[x,y],...]}` right-click move orders.
 * `<trace>.ccam.jsonl` — `{t, o, c:[x,y,z,pitch,yaw]}` exact view angles from the recording client.
