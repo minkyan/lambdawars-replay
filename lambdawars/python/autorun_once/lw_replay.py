@@ -22,7 +22,7 @@ def _lwrp_main():
     R = {'samples': [], 'types': [], 'fac': {}, 'name': None, 't': 0.0, 'speed': 1.0, 'playing': False,
          'fog': 0, 'ghosts': {}, 'pairs': {}, 'last': None, 'errs': 0, 'stats': {}, 'models': {},
          'zcache': {}, 'animmode': 0, 'gt0': 0.0, 'pcol': {}, 'gdt': 0.0, 'pinfo': {}, 'tmap': None, 'real': True, 'rpool': {}, 'rused': {}, 'rslots': {}, 'real_ids': set(), 'realfail': set(), 'omap': {}, 'uinfo': {}, 'selstats': None, 'selkind': 0, 'selyaw': 0, 'sel': None, 'selinfo': None, 'gl': [], 'lastclick': None, 'mouse_logged': False, 'astate': {}, 'aents': {}, 'dbg': [], 'dbgn': 0, 'seqcache': {}, 'arate': 1.0, 'fowm': None, 'created': 0, 'nomodel': {}, 'isserver': None,
-         'pov': 0, 'povname': None, 'cam': {}, 'ccam': {}, 'camok': {}, 'seltrk': {}, 'mousetrk': {}, 'evts': [], 'fb_cam': {}, 'shown_ents': [], 'tracepath': None, 'state_active': False,
+         'pov': 0, 'povname': None, 'cam': {}, 'ccam': {}, 'camok': {}, 'seltrk': {}, 'selitrk': {}, 'mousetrk': {}, 'evts': [], 'fb_cam': {}, 'shown_ents': [], 'tracepath': None, 'state_active': False,
          'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None}
 
     # state file is written from a background thread: a slow disk/AV scan can never stop the game thread
@@ -772,6 +772,7 @@ def _lwrp_main():
         R['ccam'] = {}
         R['camok'] = {}
         R['seltrk'] = {}
+        R['selitrk'] = {}
         R['mousetrk'] = {}
         R['evts'] = []
         R['fb_cam'] = {}
@@ -809,6 +810,8 @@ def _lwrp_main():
                             c = v.get('c')
                             if c is not None and len(c) >= 5:
                                 cam.setdefault(o, []).append((t, float(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4])))
+                            if 'i' in v:
+                                R['selitrk'].setdefault(o, []).append((t, v.get('i') or []))
                             if 's' in v:
                                 R['seltrk'].setdefault(o, []).append((t, v.get('s') or []))
                             m = v.get('m')
@@ -831,7 +834,7 @@ def _lwrp_main():
             R['cam'][o] = lst
             if o not in R['camok']:
                 R['camok'][o] = any(abs(r[4]) > 1.0 or abs(r[5]) > 1.0 for r in lst)
-        for k in ('seltrk', 'mousetrk'):
+        for k in ('seltrk', 'selitrk', 'mousetrk'):
             for o, lst in R[k].items():
                 lst.sort(key=lambda r: r[0])
         path = base + '.evt.jsonl'
@@ -871,6 +874,14 @@ def _lwrp_main():
 
     def sel_at(owner, t):
         lst = R['seltrk'].get(owner)
+        if not lst:
+            return []
+        if lst[0][0] > t + 0.25:
+            return []
+        return (lst[_trk_idx(lst, t)][1] or [])
+
+    def seli_at(owner, t):
+        lst = R['selitrk'].get(owner)
         if not lst:
             return []
         if lst[0][0] > t + 0.25:
@@ -1580,6 +1591,7 @@ def _lwrp_main():
                  'views': views() if S else [], 'players': players() if S else [],
                  'pov': pov, 'povname': pov_name(pov) if S else None,
                  'povsel': (sel_at(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'povseli': (seli_at(pov, R['t']) if (S and pov and pov > 0) else []),
                  'cam': (cam_window(pov, R['t']) if (S and pov and pov > 0) else []),
                  'fogname': pov_name(R['fog'])}
             tmp = os.path.join(cwd, 'lw_replay_state_%d.tmp' % os.getpid())
@@ -1714,6 +1726,7 @@ def _lwrp_main():
                 R['ccam'] = {}
                 R['camok'] = {}
                 R['seltrk'] = {}
+                R['selitrk'] = {}
                 R['mousetrk'] = {}
                 R['evts'] = []
                 R['fb_cam'] = {}
@@ -1968,6 +1981,7 @@ def _lwrp_main():
                 R['fog'] = 0
                 R['cam'] = {}
                 R['seltrk'] = {}
+                R['selitrk'] = {}
                 R['mousetrk'] = {}
                 R['evts'] = []
                 R['shown_ents'] = []

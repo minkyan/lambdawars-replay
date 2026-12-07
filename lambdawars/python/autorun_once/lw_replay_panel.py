@@ -204,8 +204,13 @@ def _lwpn_main():
         if MS['pov'] != o:
             MS['pov'] = o
             MS['ents'] = None
+            try:
+                p.hudabilitiesmap = []      # close any stale build/ability submenu
+            except Exception:
+                pass
         pos = st.get('povsel') or []
-        if not pos:
+        ids = st.get('povseli') or []
+        if not pos and not ids:
             if MS['ents'] != ():
                 try:
                     p.ClearSelection(False)
@@ -220,25 +225,39 @@ def _lwpn_main():
             units = list(unitlist.get(owner, []))
         except Exception:
             return
+        byid = {}
+        for u in units:
+            try:
+                byid[u.entindex()] = u
+            except Exception:
+                pass
         chosen = []
         used = set()
-        for xy in pos:
-            best = None
-            bd = 90.0 ** 2
-            for u in units:
-                try:
-                    idx = u.entindex()
-                    if idx in used:
-                        continue
-                    q = u.GetAbsOrigin()
-                    d = (q.x - xy[0]) ** 2 + (q.y - xy[1]) ** 2
-                    if d < bd:
-                        bd, best = d, u
-                except Exception:
-                    pass
-            if best is not None:
-                used.add(best.entindex())
-                chosen.append(best)
+        if ids:
+            for idx in ids:
+                u = byid.get(idx)
+                if u is not None:
+                    chosen.append(u)
+                    used.add(idx)
+        if not chosen:
+            # fallback for a client whose entity indices differ from the server
+            for xy in pos:
+                best = None
+                bd = 90.0 ** 2
+                for u in units:
+                    try:
+                        idx = u.entindex()
+                        if idx in used:
+                            continue
+                        q = u.GetAbsOrigin()
+                        d = (q.x - xy[0]) ** 2 + (q.y - xy[1]) ** 2
+                        if d < bd:
+                            bd, best = d, u
+                    except Exception:
+                        pass
+                if best is not None:
+                    used.add(best.entindex())
+                    chosen.append(best)
         if not chosen:
             return      # units not replicated yet; don't drop the previous selection
         ents = tuple(sorted(used))

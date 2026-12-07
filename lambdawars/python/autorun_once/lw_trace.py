@@ -434,6 +434,22 @@ def _lwtr_main():
             pass
         return out
 
+    def sel_info(p, cap=120):
+        """(server entity indices, positions) for the current selection."""
+        ids, pos = [], []
+        try:
+            for u in list(p.GetSelection())[:cap]:
+                try:
+                    ids.append(int(u.entindex()))
+                except Exception:
+                    pass
+                q = ent_pos(u)
+                if q is not None:
+                    pos.append([q[0], q[1]])
+        except Exception:
+            pass
+        return ids, pos
+
     def pov_sample(t):
         """Write one camera/mouse/selection keyframe. Cheap: a handful of players, no fog queries."""
         cam, evt = pov_paths()
@@ -466,12 +482,15 @@ def _lwtr_main():
                     pass
             d = {'c': [round(float(pos.x), 1), round(float(pos.y), 1), round(float(pos.z), 1),
                        round(pitch, 1), round(yaw, 1)]}
-            # selection positions are kept up to date every keyframe so the replay can mirror
-            # the selection onto the native HUD (which is what makes the unit panel and build
-            # menu show up); the panel only resets the selection when the unit set changes
-            s = sel_positions(p)
-            P['lastsel'][o] = s
-            d['s'] = s
+            # Selection is recorded only when the unit set changes. The replay uses the
+            # server entity indices to mirror it onto the native HUD; positions are a
+            # fallback for clients where the indices do not match.
+            ids, s = sel_info(p)
+            sig = tuple(sorted(ids))
+            if sig != P['lastsel'].get(o):
+                P['lastsel'][o] = sig
+                d['i'] = ids
+                d['s'] = s
             try:
                 md = p.GetMouseData()
                 mp = getattr(md, 'endpos', None)
