@@ -1261,15 +1261,19 @@ def _lwrp_main():
             if not loc:
                 return
             from core.resources import SetResource, resources, resourcecaps
-            for n, v in zip(RESOURCES, res):
+            caps = row.get('cap')
+            for i, (n, v) in enumerate(zip(RESOURCES, res)):
                 if v is None:
                     continue
                 v = int(round(float(v)))
                 if resources[loc][n] != v:
                     SetResource(loc, n, v)
-                # the trace has no caps; hide the sandbox caps so the numbers are not misleading
-                if resourcecaps[loc][n] != 0:
-                    resourcecaps[loc][n] = 0
+                if caps and len(caps) >= 3 and caps[i] is not None:
+                    cv = int(round(float(caps[i])))
+                else:
+                    cv = 0       # old trace: hide the sandbox cap instead of showing a wrong one
+                if resourcecaps[loc][n] != cv:
+                    resourcecaps[loc][n] = cv
         except Exception:
             if not R.get('reserr'):
                 R['reserr'] = True

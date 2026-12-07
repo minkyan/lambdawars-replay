@@ -333,6 +333,11 @@ def _lwtr_main():
             o = int(owner)
             pl[owner]['res'] = [amount('requisition', o), amount('scrap', o), amount('power', o)]
             try:
+                from core.resources import resourcecaps as _rc
+                pl[owner]['cap'] = [int(_rc[o]['requisition']), int(_rc[o]['scrap']), int(_rc[o]['power'])]
+            except Exception:
+                pass
+            try:
                 ir = strategicplayers[o].incomerates
                 pl[owner]['inc'] = [ir.get('requisition', 0), ir.get('scrap', 0), ir.get('power', 0)]
             except Exception:
