@@ -24,7 +24,7 @@ def _lwtr_main():
     except Exception:
         pass
     S = {'active': armed, 'label': None, 'dt': dt_, 'meta': {}, 'newmeta': {}, 'next': dt_, 'errs': 0, 'types': [], 'tidx': {}, 'f': None, 'path': None, 'bounds': None, 'n': 0,
-         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0}
+         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0, 'manual': False, 'hadunits': False}
     # ---- background file writer: the game thread only formats lines, disk latency never stops the game
     W = {'q': None, 'thread': None, 'files': {}, 'fallback': {}, 'errs': 0}
     def writer_start():
@@ -361,6 +361,8 @@ def _lwtr_main():
             S['colread'] = S.get('colread', 0) + 1
         except Exception:
             newc = {}
+        if pl or any(r[0] for r in ents):
+            S['hadunits'] = True
         out = {'t': round(t, 1), 'p': pl, 'e': ents}
         if newc:
             out['pcol'] = newc
@@ -633,6 +635,7 @@ def _lwtr_main():
         P['pending'] = []
         S['newmeta'] = dict(S['meta'])
         S['pcol'] = {}
+        S['hadunits'] = False
         S.update({'types': [], 'tidx': {}, 'ntypes': None, 'fac': None, 'facwritten': False, 'n': 0, 'demo': False})
 
     def perframe():
@@ -654,7 +657,17 @@ def _lwtr_main():
                 if S['hitches'] <= 30:
                     w('HITCH %.0f ms wall=%.1f game_t=%.2f' % ((now - prev_wall) * 1000.0, now, t))
             if t < prev_t - 1.0:
-                # a new map/game started in the same session: begin a new trace file
+                # a new map/game started in the same session.
+                # A manual lw_record of a real match is finished when the map changes (this
+                # also catches returning to the lobby); do not leave an empty lobby trace.
+                if S.get('manual') and S.get('hadunits'):
+                    w('map/game changed: stopping manual recording automatically')
+                    try:
+                        stop_rec()
+                    except Exception:
+                        S['active'] = False
+                        reset_file()
+                    return
                 reset_file()
                 if S.get('auto'):
                     S['label'] = mk_label()
@@ -884,6 +897,8 @@ def _lwtr_main():
                 S['sn'] = 0
                 S['perft'] = 0.0
                 S['slowlogs'] = 0
+                S['manual'] = True
+                S['hadunits'] = False
                 S['active'] = True
                 say('recording started: %s (type lw_record_stop to finish)' % S['label'])
 

@@ -187,6 +187,8 @@ def _lwrp_main():
                     samples.append(d)
         if len(samples) < 2:
             say('trace has too few samples: ' + path)
+            if not fac or not samples:
+                say('this file has no player units (it was probably recorded in the lobby or after returning from the game); load an older match instead')
             return False
         try:
             miss = [t for t in types if not model_for(t)]
@@ -1862,6 +1864,36 @@ def _lwrp_main():
             except Exception:
                 return default
 
+        def trace_ok(path):
+            """A trace recorded in a lobby / after returning from the game has only control
+            points and empty player stats. Ignore those so lw_replay_last picks the match."""
+            if path.endswith('.gz'):
+                return True
+            try:
+                with open(path, 'rb') as f:
+                    f.seek(0, 2)
+                    size = f.tell()
+                    f.seek(max(0, size - 131072))
+                    data = f.read().decode('utf-8', 'replace').splitlines()
+                found = False
+                for line in reversed(data):
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(d, dict) or ('p' not in d and 'e' not in d):
+                        continue
+                    found = True
+                    if d.get('p'):
+                        return True
+                    for r in (d.get('e') or []):
+                        if r and r[0]:
+                            return True
+                return not found        # no sample lines at all: let the loader report the real problem
+            except Exception:
+                return True
+            return True
+
         def trace_files():
             base = os.path.join(cwd, 'traces')
             try:
@@ -1869,6 +1901,7 @@ def _lwrp_main():
                       and not (f.endswith('.cam.jsonl') or f.endswith('.evt.jsonl') or f.endswith('.ccam.jsonl'))]
             except Exception:
                 return []
+            fs = [f for f in fs if trace_ok(os.path.join(base, f))]
             fs.sort(key=lambda f: os.path.getmtime(os.path.join(base, f)), reverse=True)
             return fs
 

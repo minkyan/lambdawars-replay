@@ -77,5 +77,8 @@ Next to `<trace>.jsonl`:
   frozen and invulnerable (no combat effects).
 - `lw_replay_anim`, `_seek`, `_speed`, `_play`, `_pause`, `_clear`, `_stop`, `_info` exist for
   the panel/debugging.
+- A manual `lw_record` stops automatically when the map changes (including returning to the lobby
+  after a match). Traces with no player units, such as lobby/empty post-game recordings, are ignored
+  by `lw_replay`/`lw_replay_last` so the newest real match is selected.
 - Recording/state/panel disk I/O is done in background threads; `lw_trace.log` reports
   `HITCH`, `CLIENT HITCH` and `SLOW SAMPLE` lines to tell whether a pause came from the sampler.
