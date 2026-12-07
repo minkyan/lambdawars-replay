@@ -179,6 +179,53 @@ def _lwpn_main():
             if CP['errs'] < 6:
                 w('camera follow failed', traceback.format_exc().splitlines()[-1])
 
+    FE = {'pov': None, 'fired': set(), 'lastt': None, 'errs': 0}
+    def fire_order_effects():
+        """Play the game's own click particle when replay time reaches a move order."""
+        try:
+            st = S.get('state') or {}
+            if not st.get('loaded') or not st.get('pov'):
+                return
+            now = time.time()
+            stamp = float(st.get('stamp') or 0.0)
+            if now - stamp > 5.0:
+                return
+            t = float(st.get('t') or 0.0)
+            if st.get('playing'):
+                t += (now - stamp) * float(st.get('speed') or 1.0)
+            pov = int(st.get('pov') or 0)
+            if FE['pov'] != pov:
+                FE['pov'] = pov
+                FE['fired'] = set()
+                FE['lastt'] = None
+            if FE['lastt'] is not None and t < FE['lastt'] - 1.0:
+                FE['fired'] = set()
+            FE['lastt'] = t
+            for e in (st.get('povev') or []):
+                try:
+                    et = float(e[0])
+                    x, y = float(e[1]), float(e[2])
+                    z = float(e[3]) if len(e) > 3 and e[3] is not None else 0.0
+                except Exception:
+                    continue
+                if et > t + 0.10 or t - et > 1.0:
+                    continue
+                key = (pov, round(et, 2), round(x, 1), round(y, 1))
+                if key in FE['fired']:
+                    continue
+                FE['fired'].add(key)
+                try:
+                    from particles import DispatchParticleEffect
+                    DispatchParticleEffect('clicked_default', Vector(x, y, z), QAngle(0.0, 0.0, 0.0))
+                except Exception:
+                    FE['errs'] += 1
+                    if FE['errs'] < 4:
+                        w('order particle failed', traceback.format_exc().splitlines()[-1])
+        except Exception:
+            FE['errs'] += 1
+            if FE['errs'] < 4:
+                w('order effects failed', traceback.format_exc().splitlines()[-1])
+
     MS = {'pov': None, 'ents': None, 'gen': None, 'errs': 0, 'diag': 0}
     def mirror_selection(st):
         """Select the replayed units the followed player has selected, using the game's own
@@ -662,8 +709,9 @@ def _lwpn_main():
 
     def perframe():
         try:
-            # camera follow must run every frame, not just at the state poll rate
+            # camera follow and order click effects must run every frame
             apply_camera()
+            fire_order_effects()
             now = time.time()
             if now - S['last'] < 0.25:
                 return

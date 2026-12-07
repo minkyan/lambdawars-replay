@@ -939,6 +939,28 @@ def _lwrp_main():
                 pitch = 50.0
         return (x, y, z, pitch, yaw)
 
+    def pov_events(owner, t, speed=1.0):
+        """Recent/upcoming order events for the followed player, used by the client to
+        play the game's own click particle at the right moment."""
+        out = []
+        ahead = max(1.0, float(speed or 1.0) * 0.6)
+        for ev in R['evts']:
+            et = ev.get('t', 0.0)
+            if et > t + ahead:
+                break
+            if et < t - 1.0:
+                continue
+            if int(ev.get('o', 0)) != owner:
+                continue
+            x, y = float(ev.get('x', 0.0)), float(ev.get('y', 0.0))
+            z = ev.get('z')
+            if z is None:
+                z = ground_z(x, y)
+            out.append([round(et, 2), x, y, z])
+            if len(out) >= 40:
+                break
+        return out
+
     def cam_window(owner, t, back=2.0, ahead=15.0):
         lst = cam_track(owner)
         if not lst:
@@ -1375,36 +1397,6 @@ def _lwrp_main():
                 R['ringerr'] = True
                 w('ring failed', traceback.format_exc().splitlines()[-1])
 
-    def fire_pov_events():
-        """Play the game's own right-click particle for move orders issued by the followed player."""
-        o = R['pov']
-        if not o or o < 0 or not R['samples'] or not R['evts']:
-            return
-        t = R['t']
-        fired = R.setdefault('fired', set())
-        for ev in R['evts']:
-            et = ev.get('t', 0.0)
-            if et > t + 0.05:
-                break
-            if et < t - 0.5:
-                continue
-            if int(ev.get('o', 0)) != o:
-                continue
-            key = (o, round(et, 2))
-            if key in fired:
-                continue
-            fired.add(key)
-            try:
-                from particles import DispatchParticleEffect
-                from vmath import Vector, QAngle
-                x, y = float(ev.get('x', 0.0)), float(ev.get('y', 0.0))
-                z = ground_z(x, y)
-                DispatchParticleEffect('clicked_default', Vector(x, y, z), QAngle(0.0, 0.0, 0.0))
-            except Exception:
-                if not R.get('pverr'):
-                    R['pverr'] = True
-                    w('order particle failed', traceback.format_exc().splitlines()[-1])
-
     def poll_click():
         return      # native selection only (real units); the invented ghost picking is disabled
         for p in local_players():
@@ -1596,6 +1588,7 @@ def _lwrp_main():
                  'pov': pov, 'povname': pov_name(pov) if S else None, 'viewgen': R.get('viewgen', 0),
                  'povsel': (sel_at(pov, R['t']) if (S and pov and pov > 0) else []),
                  'povseli': (seli_at(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'povev': (pov_events(pov, R['t'], R['speed']) if (S and pov and pov > 0) else []),
                  'cam': (cam_window(pov, R['t']) if (S and pov and pov > 0) else []),
                  'fogname': pov_name(R['fog'])}
             tmp = os.path.join(cwd, 'lw_replay_state_%d.tmp' % os.getpid())
@@ -1850,12 +1843,6 @@ def _lwrp_main():
             elif R['stats'].get('dirty') or R['sel'] is not None:
                 R['stats']['dirty'] = False
                 render()
-            if R.get('pov'):
-                try:
-                    fire_pov_events()
-                except Exception:
-                    if R['errs'] < 8:
-                        w('pov events failed', traceback.format_exc().splitlines()[-1])
             write_state()
         except Exception:
             R['errs'] += 1

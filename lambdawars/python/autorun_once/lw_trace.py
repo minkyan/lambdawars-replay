@@ -527,7 +527,7 @@ def _lwtr_main():
                 return
             ev = {'t': round(float(gglob().curtime), 2), 'o': o,
                   'x': round(float(tp.x), 1), 'y': round(float(tp.y), 1),
-                  's': sel_positions(player)}
+                  'z': round(float(tp.z), 1), 's': sel_positions(player)}
             try:
                 te = getattr(md, 'ent', None)
                 if te is not None:
