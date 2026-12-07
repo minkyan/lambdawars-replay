@@ -179,7 +179,7 @@ def _lwpn_main():
             if CP['errs'] < 6:
                 w('camera follow failed', traceback.format_exc().splitlines()[-1])
 
-    MS = {'pov': None, 'ents': None, 'errs': 0, 'diag': 0}
+    MS = {'pov': None, 'ents': None, 'gen': None, 'errs': 0, 'diag': 0}
     def mirror_selection(st):
         """Select the replayed units the followed player has selected, using the game's own
         selection. This draws the native selection circles and makes the native unit panel,
@@ -196,13 +196,16 @@ def _lwpn_main():
                     pass
                 MS['pov'] = None
                 MS['ents'] = None
+                MS['gen'] = None
             return
         o = st.get('pov')
         fog = int(st.get('fog') or 0)
         if fog > 0 and fog != o:
             return      # console-only mismatch: units of the POV player are not local owner
-        if MS['pov'] != o:
+        gen = st.get('viewgen')
+        if MS['pov'] != o or MS['gen'] != gen:
             MS['pov'] = o
+            MS['gen'] = gen
             MS['ents'] = None
             try:
                 p.hudabilitiesmap = []      # close any stale build/ability submenu

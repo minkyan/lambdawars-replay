@@ -23,7 +23,7 @@ def _lwrp_main():
          'fog': 0, 'ghosts': {}, 'pairs': {}, 'last': None, 'errs': 0, 'stats': {}, 'models': {},
          'zcache': {}, 'animmode': 0, 'gt0': 0.0, 'pcol': {}, 'gdt': 0.0, 'pinfo': {}, 'tmap': None, 'real': True, 'rpool': {}, 'rused': {}, 'rslots': {}, 'real_ids': set(), 'realfail': set(), 'omap': {}, 'uinfo': {}, 'selstats': None, 'selkind': 0, 'selyaw': 0, 'sel': None, 'selinfo': None, 'gl': [], 'lastclick': None, 'mouse_logged': False, 'astate': {}, 'aents': {}, 'dbg': [], 'dbgn': 0, 'seqcache': {}, 'arate': 1.0, 'fowm': None, 'created': 0, 'nomodel': {}, 'isserver': None,
          'pov': 0, 'povname': None, 'cam': {}, 'ccam': {}, 'camok': {}, 'seltrk': {}, 'selitrk': {}, 'mousetrk': {}, 'evts': [], 'fb_cam': {}, 'shown_ents': [], 'tracepath': None, 'state_active': False,
-         'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None}
+         'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None, 'viewgen': 0}
 
     # state file is written from a background thread: a slow disk/AV scan can never stop the game thread
     SW = {'q': None, 'thread': None, 'errs': 0}
@@ -1589,7 +1589,7 @@ def _lwrp_main():
                  'fac': R['fac'], 'vo': (S[0].get('vo') if S else None) or [], 'stamp': nowr,
                  'pts': R.get('pts', []), 'bounds': R.get('bounds'), 'seltext': R.get('selinfo'), 'sel': R.get('selstats'),
                  'views': views() if S else [], 'players': players() if S else [],
-                 'pov': pov, 'povname': pov_name(pov) if S else None,
+                 'pov': pov, 'povname': pov_name(pov) if S else None, 'viewgen': R.get('viewgen', 0),
                  'povsel': (sel_at(pov, R['t']) if (S and pov and pov > 0) else []),
                  'povseli': (seli_at(pov, R['t']) if (S and pov and pov > 0) else []),
                  'cam': (cam_window(pov, R['t']) if (S and pov and pov > 0) else []),
@@ -1941,6 +1941,8 @@ def _lwrp_main():
         def c_clear(args):
             if is_server():
                 clear_real()
+                R['viewgen'] = R.get('viewgen', 0) + 1
+                write_state(True)
         R['k9'] = c_clear
 
         @concommand('lw_replay_real', 'lw_replay_real <0|1>: use real game units (native selection, panel, minimap) instead of props', 0, useweakref=False)
@@ -1950,6 +1952,7 @@ def _lwrp_main():
             on = arg(args, 1, '1') not in ('0', 'off', 'false')
             if R['real'] and not on:
                 real_clear()
+            R['viewgen'] = R.get('viewgen', 0) + 1
             R['real'] = on
             if on:
                 R['sweep_until'] = 0
@@ -2018,6 +2021,7 @@ def _lwrp_main():
         R['k6'] = c_seek
 
         def rebuild_view():
+            R['viewgen'] = R.get('viewgen', 0) + 1
             R['sel'] = None
             R['selinfo'] = None
             R['selstats'] = None
