@@ -25,7 +25,7 @@ def _lwtr_main():
     except Exception:
         pass
     S = {'active': armed, 'label': None, 'dt': dt_, 'meta': {}, 'newmeta': {}, 'next': dt_, 'errs': 0, 'types': [], 'tidx': {}, 'f': None, 'path': None, 'bounds': None, 'n': 0,
-         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0, 'manual': False, 'hadunits': False, 'autoarm': autoarm}
+         'wall': None, 'hitches': 0, 'smax': 0.0, 'savg': 0.0, 'sn': 0, 'perft': 0.0, 'slowlogs': 0, 'manual': False, 'hadunits': False, 'autoarm': autoarm, 'flag_t': 0.0}
     # ---- background file writer: the game thread only formats lines, disk latency never stops the game
     W = {'q': None, 'thread': None, 'files': {}, 'fallback': {}, 'errs': 0}
     def writer_start():
@@ -645,6 +645,29 @@ def _lwtr_main():
             if g is None:
                 return
             t = g.curtime
+            # The client owns lw_record_auto (it also works in the lobby, where the server
+            # Python is not loaded yet). Pick up changes made while a game is running.
+            if t - S.get('flag_t', -9.0) > 1.0:
+                S['flag_t'] = t
+                try:
+                    want = os.path.exists(os.path.join(cwd, 'lw_record_auto.flag'))
+                except Exception:
+                    want = S.get('autoarm', False)
+                if want != S.get('autoarm'):
+                    S['autoarm'] = want
+                    w('auto record flag:', 'on' if want else 'off')
+                    if want and not S['active']:
+                        try:
+                            start_rec(auto=True)
+                        except Exception:
+                            w('auto record start failed', traceback.format_exc().splitlines()[-1])
+                        return
+                    if (not want) and S['active'] and not S.get('manual'):
+                        try:
+                            stop_rec()
+                        except Exception:
+                            S['active'] = False
+                        return
             if not S['active']:
                 if S.get('autoarm') and t > 1.0:
                     try:
@@ -868,6 +891,38 @@ def _lwtr_main():
                         w('client camera error', traceback.format_exc().splitlines()[-1])
             RegisterPerFrameMethod(cpovframe)
             w('client camera recorder registered')
+
+            # This must exist on the client: in the lobby there is no server Python yet,
+            # so a server-only command would silently not exist when typed there.
+            try:
+                from gameinterface import concommand as _concommand
+                def csay(msg):
+                    w(msg)
+                    try:
+                        from srcbuiltins import Msg
+                        Msg('[trace] ' + msg + chr(10))
+                    except Exception:
+                        pass
+                autflag = os.path.join(cwd, 'lw_record_auto.flag')
+                @_concommand('lw_record_auto', 'toggle automatic recording of every game (works in the lobby too)', 0, useweakref=False)
+                def c_recauto_client(args):
+                    if os.path.exists(autflag):
+                        try:
+                            os.remove(autflag)
+                        except Exception:
+                            csay('could not remove lw_record_auto.flag')
+                            return
+                        csay('automatic recording OFF')
+                    else:
+                        try:
+                            open(autflag, 'w').close()
+                        except Exception:
+                            csay('could not create lw_record_auto.flag')
+                            return
+                        csay('automatic recording ON (persists; starts now or with the next game)')
+                S['kc'] = c_recauto_client
+            except Exception:
+                w('client auto-record command failed', traceback.format_exc().splitlines()[-1])
         except Exception:
             w('client colour setup failed', traceback.format_exc().splitlines()[-1])
 
@@ -915,7 +970,7 @@ def _lwtr_main():
                 say('recording stopped' + (': traces/%s' % nm if nm else '') +
                     ' | samples %d avg %.1f ms max %.1f ms | hitches %d | orders %d'
                     % (S.get('sn', 0), S.get('savg', 0.0), S.get('smax', 0.0), S.get('hitches', 0), P['orders']))
-                wasauto = S.get('autoarm')
+                wasauto = not S.get('manual', True)
                 reset_file()
                 S['active'] = False
                 S['autoarm'] = False
@@ -949,29 +1004,6 @@ def _lwtr_main():
                 stop_rec()
             S['k2'] = c_recstop
 
-            @concommand('lw_record_auto', 'toggle automatic recording of every game (persists across restarts)', 0, useweakref=False)
-            def c_recauto(args):
-                flag = os.path.join(cwd, 'lw_record_auto.flag')
-                if os.path.exists(flag):
-                    try:
-                        os.remove(flag)
-                    except Exception:
-                        pass
-                    S['autoarm'] = False
-                    if S['active'] and not S['manual']:
-                        stop_rec()
-                    say('automatic recording OFF')
-                else:
-                    try:
-                        open(flag, 'w').close()
-                    except Exception:
-                        say('could not create lw_record_auto.flag')
-                        return
-                    S['autoarm'] = True
-                    if not S['active']:
-                        start_rec(auto=True)
-                    say('automatic recording ON (every game until lw_record_stop)')
-            S['k3'] = c_recauto
             w('trace commands registered')
     except Exception:
         w('command registration failed', traceback.format_exc())
