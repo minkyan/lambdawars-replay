@@ -185,10 +185,9 @@ def _lwrp_main():
                 if d.get('p') and d.get('e') is not None:
                     d['_types'] = types
                     samples.append(d)
-        if len(samples) < 2:
-            say('trace has too few samples: ' + path)
-            if not fac or not samples:
-                say('this file has no player units (it was probably recorded in the lobby or after returning from the game); load an older match instead')
+        if len(samples) < 5:
+            say('recording is too short or has no usable player units: ' + path)
+            say('it was probably a lobby/loading fragment; load an older match instead')
             return False
         try:
             miss = [t for t in types if not model_for(t)]
@@ -1865,34 +1864,50 @@ def _lwrp_main():
                 return default
 
         def trace_ok(path):
-            """A trace recorded in a lobby / after returning from the game has only control
-            points and empty player stats. Ignore those so lw_replay_last picks the match."""
+            """Ignore lobby/loading fragments. A usable trace has player-owned units
+            and spans more than a few seconds of game time."""
             if path.endswith('.gz'):
                 return True
             try:
                 with open(path, 'rb') as f:
                     f.seek(0, 2)
                     size = f.tell()
-                    f.seek(max(0, size - 131072))
-                    data = f.read().decode('utf-8', 'replace').splitlines()
-                found = False
-                for line in reversed(data):
+                    f.seek(max(0, size - 262144))
+                    tail = f.read().decode('utf-8', 'replace').splitlines()
+                    f.seek(0)
+                    head = f.read(131072).decode('utf-8', 'replace').splitlines()
+                units = False
+                lastt = None
+                for line in reversed(tail):
                     try:
                         d = json.loads(line)
                     except Exception:
                         continue
                     if not isinstance(d, dict) or ('p' not in d and 'e' not in d):
                         continue
-                    found = True
+                    if lastt is None:
+                        lastt = d.get('t')
                     if d.get('p'):
-                        return True
+                        units = True
                     for r in (d.get('e') or []):
                         if r and r[0]:
-                            return True
-                return not found        # no sample lines at all: let the loader report the real problem
+                            units = True
+                if not units:
+                    return False
+                firstt = None
+                for line in head:
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(d, dict) and ('p' in d or 'e' in d):
+                        firstt = d.get('t')
+                        break
+                if lastt is not None and firstt is not None:
+                    return (float(lastt) - float(firstt)) >= 10.0
+                return True
             except Exception:
                 return True
-            return True
 
         def trace_files():
             base = os.path.join(cwd, 'traces')

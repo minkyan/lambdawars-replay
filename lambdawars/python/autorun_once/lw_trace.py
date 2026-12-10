@@ -641,6 +641,8 @@ def _lwtr_main():
 
     def perframe():
         try:
+            if not is_server():
+                return      # the client has its own camera/colour collectors; start_rec lives on the server only
             g = gglob()
             if g is None:
                 return

@@ -80,7 +80,9 @@ Next to `<trace>.jsonl`:
 - `lw_replay_anim`, `_seek`, `_speed`, `_play`, `_pause`, `_clear`, `_stop`, `_info` exist for
   the panel/debugging.
 - A manual `lw_record` stops automatically when the map changes (including returning to the lobby
-  after a match). Traces with no player units, such as lobby/empty post-game recordings, are ignored
-  by `lw_replay`/`lw_replay_last` so the newest real match is selected.
+  after a match). Traces with no player units or under ~10 seconds of usable match time are ignored
+  by `lw_replay`/`lw_replay_last`, so short lobby/loading fragments do not hide the real match.
+- `lw_record_auto` is a client command so it can be enabled in the lobby; the server watches the
+  `lw_record_auto.flag` file and starts/stops recording automatically.
 - Recording/state/panel disk I/O is done in background threads; `lw_trace.log` reports
   `HITCH`, `CLIENT HITCH` and `SLOW SAMPLE` lines to tell whether a pause came from the sampler.
