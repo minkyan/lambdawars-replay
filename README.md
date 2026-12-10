@@ -1,4 +1,9 @@
-# Lambda Wars replay system
+## Other Lambda Wars Repos
+
+- [Lambda Wars replay system](https://github.com/minkyan/lambdawars-replay) (current)
+- [Lambda Wars post-game report](https://github.com/minkyan/lw-postmatch)
+
+## Lambda Wars replay system
 
 Record a match from a listen server and replay it in-game with real units, native selection,
 team colours, minimap, fog of war, player POV and the HUD clock. Work in progress; scripts are
