@@ -207,7 +207,7 @@ def _lwtr_main():
                 continue
             if owner == 0:
                 continue
-            p = pl.setdefault(str(owner), {'u': {}, 'b': {}, 'bc': 0, 'q': [], 'idle': 0, 'pop': 0, 'inprod': 0})
+            p = pl.setdefault(str(owner), {'u': {}, 'b': {}, 'bc': 0, 'q': [], 'bq': [], 'idle': 0, 'pop': 0, 'inprod': 0})
             for u in lst:
                 try:
                     ui = u.unitinfo
@@ -284,6 +284,7 @@ def _lwtr_main():
                                 except Exception:
                                     pr = 0
                                 p['q'].append([tid(nm), items, round(pr, 2)])
+                                p['bq'].append([round(o.x), round(o.y), tid(nm), items, round(pr, 2)])
                                 p['inprod'] += len(items)
                             else:
                                 p['idle'] += 1
@@ -812,7 +813,7 @@ def _lwtr_main():
 
             # Exact local camera angles. The server cannot read pl.v_angle from Python, but the
             # client can. Keyed by the trace name the server wrote to lw_trace_active.txt.
-            CP = {'last': 0.0, 'chk': 0.0, 'name': None, 'path': None, 'diag': 0, 'errs': 0}
+            CP = {'last': 0.0, 'chk': 0.0, 'name': None, 'path': None, 'uipath': None, 'uipvw': '__unset__', 'uimenu': '__unset__', 'diag': 0, 'errs': 0}
             def cpovframe():
                 try:
                     now = time.time()
@@ -835,14 +836,23 @@ def _lwtr_main():
                         if CP['path']:
                             wq(CP['path'], '', True)
                             CP['path'] = None
-                            CP['name'] = None
+                        if CP['uipath']:
+                            wq(CP['uipath'], '', True)
+                            CP['uipath'] = None
+                        CP['name'] = None
                         return
                     if nm != CP['name']:
                         if CP['path']:
                             wq(CP['path'], '', True)
+                        if CP['uipath']:
+                            wq(CP['uipath'], '', True)
                         base = nm[:-6] if nm.endswith('.jsonl') else nm
                         CP['path'] = os.path.join(cwd, 'traces', base + '.ccam.jsonl')
+                        CP['uipath'] = os.path.join(cwd, 'traces', base + '.ui.jsonl')
                         mkfile(CP['path'])
+                        mkfile(CP['uipath'])
+                        CP['uipvw'] = '__unset__'
+                        CP['uimenu'] = '__unset__'
                         CP['name'] = nm
                         w('client camera recording', nm)
                     p = None
@@ -863,6 +873,55 @@ def _lwtr_main():
                         return
                     if not o:
                         return
+                    # Active placement preview and opened build menu (client-only state).
+                    if CP.get('uipath'):
+                        rec = {}
+                        pvw = None
+                        try:
+                            ab = p.GetSingleActiveAbility()
+                        except Exception:
+                            ab = None
+                        if ab is not None:
+                            try:
+                                tp = getattr(ab, 'targetpos', None)
+                                model = getattr(ab, 'modelname', None)
+                                if not model:
+                                    ml = getattr(ab, 'modellist', None)
+                                    if ml:
+                                        model = list(ml)[0]
+                                if tp is not None and model:
+                                    ta = getattr(ab, 'targetangle', None)
+                                    yw = float(ta.y) if ta is not None else 0.0
+                                    try:
+                                        ok = 1 if ab.IsValidPosition(tp) else 0
+                                    except Exception:
+                                        ok = 1
+                                    pvw = [str(model), round(float(tp.x), 1), round(float(tp.y), 1), round(float(tp.z), 1),
+                                           round(yw, 1), ok, round(float(getattr(ab, 'scale', 1.0)), 2), str(getattr(ab, 'name', ''))]
+                            except Exception:
+                                pvw = None
+                        if pvw != CP.get('uipvw'):
+                            CP['uipvw'] = pvw
+                            rec['pvw'] = pvw
+                        menus = []
+                        try:
+                            for d in list(getattr(p, 'hudabilitiesmap', []) or []):
+                                try:
+                                    menus.append([str(k) for k in d.keys()])
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+                        if menus != CP.get('uimenu'):
+                            CP['uimenu'] = menus
+                            rec['menu'] = menus
+                        if rec:
+                            try:
+                                rec['t'] = round(float(gglob().curtime), 2)
+                                rec['o'] = o
+                                wq(CP['uipath'], json.dumps(rec) + chr(10))
+                            except Exception:
+                                pass
                     from vmath import QAngle
                     va = QAngle(0.0, 0.0, 0.0)
                     got = False

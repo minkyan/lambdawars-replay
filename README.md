@@ -40,6 +40,10 @@ The panel has play/pause, restart, speed and seek buttons, plus:
   and the ability/build menu appear normally (no debug overlay lines).
 * **Fog** — `POV fog` (exactly what the followed player sees), `All players`, or `No fog`.
 
+POV also shows the followed player's factory queues on the native building panel, renders
+under-construction buildings as translucent blueprints, and (for the recording client) mirrors
+the placement preview and the opened build/ability menu onto the replay HUD.
+
 Console equivalents:
 
 ```
@@ -63,6 +67,8 @@ Next to `<trace>.jsonl`:
   camera/mouse/selection keyframes at 5 Hz.
 * `<trace>.evt.jsonl` — `{t, o, x, y, s:[[x,y],...]}` right-click move orders.
 * `<trace>.ccam.jsonl` — `{t, o, c:[x,y,z,pitch,yaw]}` exact view angles from the recording client.
+* `<trace>.ui.jsonl` — `{t, o, pvw:[model,x,y,z,yaw,valid,scale,name], menu:[[ability,...],...]}`
+  placement preview and opened build/ability menu from the recording client.
 
 ## Known issues / not done
 - Exact camera rotation is only recorded for the recording client. Other human clients get camera
@@ -70,6 +76,11 @@ Next to `<trace>.jsonl`:
   their selection/army.
 - POV selection positions are recorded at 5 Hz. Older traces only stored positions when the
   selection changed, so their POV selection can be less accurate after units move.
+- Factory queues (`bq`) and placement preview/build-menu data (`ui`) are new trace fields; older
+  traces do not have them. Queue progress is approximated because the trace stores progress, not
+  the original build duration.
+- Placement preview and opened build menus are client-only state. They are recorded for the
+  recording client; other players' POVs fall back to the normal root ability menu.
 - Tech/research state is not in the trace; the build menu uses the local replay owner's tech state
   (normally all available in sandbox).
 - Building production queues are not recorded, so selecting a factory shows an empty queue.

@@ -23,7 +23,8 @@ def _lwrp_main():
          'fog': 0, 'ghosts': {}, 'pairs': {}, 'last': None, 'errs': 0, 'stats': {}, 'models': {},
          'zcache': {}, 'animmode': 0, 'gt0': 0.0, 'pcol': {}, 'gdt': 0.0, 'pinfo': {}, 'tmap': None, 'real': True, 'rpool': {}, 'rused': {}, 'rslots': {}, 'real_ids': set(), 'realfail': set(), 'omap': {}, 'uinfo': {}, 'selstats': None, 'selkind': 0, 'selyaw': 0, 'sel': None, 'selinfo': None, 'gl': [], 'lastclick': None, 'mouse_logged': False, 'astate': {}, 'aents': {}, 'dbg': [], 'dbgn': 0, 'seqcache': {}, 'arate': 1.0, 'fowm': None, 'created': 0, 'nomodel': {}, 'isserver': None,
          'pov': 0, 'povname': None, 'cam': {}, 'ccam': {}, 'camok': {}, 'seltrk': {}, 'selitrk': {}, 'mousetrk': {}, 'evts': [], 'fb_cam': {}, 'shown_ents': [], 'tracepath': None, 'state_active': False,
-         'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None, 'viewgen': 0}
+         'origfac': None, 'origres': None, 'origcaps': None, 'rest': 0.0, 'fired': set(), 'loc': None, 'viewgen': 0, 'qnow': {}, 'qtypes': [], 'qapplied': {},
+         'pvwtrk': {}, 'menutrk': {}, 'pvwent': None, 'pvwname': None}
 
     # state file is written from a background thread: a slow disk/AV scan can never stop the game thread
     SW = {'q': None, 'thread': None, 'errs': 0}
@@ -204,6 +205,7 @@ def _lwrp_main():
         except Exception:
             R['bounds'] = None
         clear_ghosts()
+        clear_preview()
         real_clear()
         R.update({'gt0': gt0v[0], 'pcol': pcol, 'pinfo': pinfo, 'tmap': tmap, 'fog': 0, 'omap': {}, 'samples': samples, 'types': types, 'fac': fac, 'name': name, 't': samples[0]['t'], 'playing': False,
                   'pairs': {}, 'seen': {}, 'last': None, 'pov': 0, 'povname': None, 'tracepath': path, 'state_active': True,
@@ -372,6 +374,79 @@ def _lwrp_main():
                 e.AddEffects(EF_NODRAW)
         except Exception:
             R['errs'] += 1
+
+    def set_blueprint(e, on):
+        """Render an under-construction building as a transparent blueprint."""
+        try:
+            from srcbase import RenderMode_t
+            if on:
+                e.SetRenderMode(RenderMode_t.kRenderTransColor)
+                e.SetRenderColor(80, 160, 255)
+                e.SetRenderAlpha(135)
+            else:
+                e.SetRenderMode(RenderMode_t.kRenderNormal)
+                e.SetRenderColor(255, 255, 255)
+                e.SetRenderAlpha(255)
+        except Exception:
+            pass
+
+    def clear_preview():
+        if R.get('pvwent') is not None:
+            try:
+                R['pvwent'].Remove()
+            except Exception:
+                pass
+        R['pvwent'] = None
+        R['pvwname'] = None
+
+    def update_preview():
+        o = R['pov']
+        data = pvw_at(o, R['t']) if o and o > 0 else None
+        if not data:
+            clear_preview()
+            return
+        try:
+            model = str(data[0])
+            x, y, z = float(data[1]), float(data[2]), float(data[3])
+            yaw = float(data[4])
+            ok = bool(data[5])
+            scale = float(data[6]) if len(data) > 6 else 1.0
+        except Exception:
+            clear_preview()
+            return
+        try:
+            if R.get('pvwent') is None or R.get('pvwname') != model:
+                clear_preview()
+                try:
+                    if len(data) > 7 and data[7]:
+                        from core.units import PrecacheUnit
+                        PrecacheUnit(str(data[7]))
+                except Exception:
+                    pass
+                e = new_ghost(model)
+                R['pvwent'] = e
+                R['pvwname'] = model
+                try:
+                    if abs(scale - 1.0) > 0.01:
+                        e.SetModelScale(scale)
+                except Exception:
+                    pass
+            e = R['pvwent']
+            from vmath import Vector, QAngle
+            from srcbase import RenderMode_t
+            e.SetAbsOrigin(Vector(x, y, z))
+            e.SetAbsAngles(QAngle(0.0, yaw, 0.0))
+            set_vis(e, True)
+            e.SetRenderMode(RenderMode_t.kRenderTransColor)
+            if ok:
+                e.SetRenderColor(0, 255, 0)
+            else:
+                e.SetRenderColor(255, 0, 0)
+            e.SetRenderAlpha(150)
+        except Exception:
+            if not R.get('pvwerr'):
+                R['pvwerr'] = True
+                w('preview failed', traceback.format_exc().splitlines()[-1])
 
     def anim_state(e, model, state, prog=1.0):
         """state: 'idle' | 'walk' | 'run' | 'build'. Sets the matching sequence once when it changes."""
@@ -777,6 +852,8 @@ def _lwrp_main():
         R['mousetrk'] = {}
         R['evts'] = []
         R['fb_cam'] = {}
+        R['pvwtrk'] = {}
+        R['menutrk'] = {}
         base = pov_base(R.get('tracepath'))
         if not base:
             return
@@ -852,7 +929,30 @@ def _lwrp_main():
             except Exception:
                 w('event read failed', path, traceback.format_exc().splitlines()[-1])
             R['evts'].sort(key=lambda e: e['t'])
-        w('POV loaded: cam owners %s events %d exact %s' % (sorted(R['cam'].keys()), len(R['evts']), sorted(R['camok'].keys())))
+        path = base + '.ui.jsonl'
+        if os.path.isfile(path):
+            try:
+                with open(path, 'rt', errors='replace') as f:
+                    for line in f:
+                        try:
+                            d = json.loads(line)
+                            t = float(d.get('t', 0.0))
+                            o = int(d.get('o', 0))
+                        except Exception:
+                            continue
+                        if not o:
+                            continue
+                        if 'pvw' in d:
+                            R['pvwtrk'].setdefault(o, []).append((t, d.get('pvw')))
+                        if 'menu' in d:
+                            R['menutrk'].setdefault(o, []).append((t, d.get('menu') or []))
+            except Exception:
+                w('ui read failed', path, traceback.format_exc().splitlines()[-1])
+            for k in ('pvwtrk', 'menutrk'):
+                for o, lst in R[k].items():
+                    lst.sort(key=lambda r: r[0])
+        w('POV loaded: cam owners %s events %d exact %s ui %s/%s' % (sorted(R['cam'].keys()), len(R['evts']),
+          sorted(R['camok'].keys()), sorted(R['pvwtrk'].keys()), sorted(R['menutrk'].keys())))
 
     def fallback_cam(owner):
         """Old traces have no camera file: follow the player's unit centroid at trace sample times."""
@@ -888,6 +988,22 @@ def _lwrp_main():
         if lst[0][0] > t + 0.25:
             return []
         return (lst[_trk_idx(lst, t)][1] or [])
+
+    def pvw_at(owner, t):
+        lst = R['pvwtrk'].get(owner)
+        if not lst:
+            return None
+        if lst[0][0] > t + 0.25:
+            return None
+        return lst[_trk_idx(lst, t)][1]
+
+    def menu_at(owner, t):
+        lst = R['menutrk'].get(owner)
+        if not lst:
+            return []
+        if lst[0][0] > t + 0.25:
+            return []
+        return lst[_trk_idx(lst, t)][1] or []
 
     def mouse_at(owner, t):
         lst = R['mousetrk'].get(owner)
@@ -988,6 +1104,60 @@ def _lwrp_main():
         except Exception:
             return False
 
+    def apply_build_queue(ent, owner, x, y, tname):
+        """Show the recorded factory queue on the replayed building's native HUD."""
+        try:
+            best = None
+            bd = 120.0 ** 2
+            for e in (R.get('qnow') or {}).get(owner, []):
+                try:
+                    ty = R.get('qtypes') or []
+                    t = ty[int(e[2])] if int(e[2]) < len(ty) else '?'
+                    if t != tname:
+                        continue
+                    d = (float(e[0]) - x) ** 2 + (float(e[1]) - y) ** 2
+                    if d < bd:
+                        bd, best = d, e
+                except Exception:
+                    pass
+            groups = []
+            if best is not None:
+                for nm in (best[3] or []):
+                    if groups and groups[-1][0] == nm:
+                        groups[-1][1] += 1
+                    else:
+                        groups.append([nm, 1])
+            types = [None] * 5
+            amounts = [0] * 5
+            for i, g in enumerate(groups[:5]):
+                types[i] = g[0]
+                amounts[i] = g[1]
+            try:
+                g_ = gglob()
+                ent.SetNextThink(float(g_.curtime) + 3600.0)
+            except Exception:
+                pass
+            key = (tuple(types), tuple(amounts))
+            idx = ent.entindex()
+            if R['qapplied'].get(idx) == key:
+                return
+            R['qapplied'][idx] = key
+            try:
+                ent.buildtypes = types
+                ent.buildamount = amounts
+                ent.building = bool(groups)
+                if groups and best is not None:
+                    pr = max(0.0, min(1.0, float(best[4])))
+                    ent.buildtime = 10.0
+                    g_ = gglob()
+                    ent.nextcompletiontime = float(g_.curtime) + max(0.1, (1.0 - pr) * 10.0)
+            except Exception:
+                pass
+        except Exception:
+            if not R.get('qerr'):
+                R['qerr'] = True
+                w('build queue apply failed', traceback.format_exc().splitlines()[-1])
+
     def real_unit(owner, tname, x, y, yaw, show, hp, kind=0, gait='idle'):
         """Place/update a real unit or building. Returns False when real creation isn't possible (caller falls back to a ghost)."""
         from vmath import Vector, QAngle
@@ -1034,6 +1204,13 @@ def _lwrp_main():
                             getattr(ent, fn)()
                         except Exception:
                             pass
+                elif kind == 1:
+                    # Do not let the factory think overwrite the recorded queue fields.
+                    try:
+                        g_ = gglob()
+                        ent.SetNextThink(float(g_.curtime) + 3600.0)
+                    except Exception:
+                        pass
                 idx = -1
                 try:
                     idx = ent.entindex()
@@ -1152,6 +1329,8 @@ def _lwrp_main():
             R['errs'] += 1
             if R['errs'] < 5:
                 w('real update failed', traceback.format_exc().splitlines()[-1])
+        if kind == 1:
+            apply_build_queue(ent, owner, x, y, tname)
         return True
 
     def real_trim():
@@ -1182,6 +1361,7 @@ def _lwrp_main():
         R['rused'] = {}
         R['rslots'] = {}
         R['real_ids'] = set()
+        R['qapplied'] = {}
 
     # ------------------------------------------------------------ selection (nearest ghost to the clicked ground point)
     def local_players():
@@ -1434,6 +1614,16 @@ def _lwrp_main():
         f = min(1.0, max(0.0, (t - a['t']) / span))
         if R['pov'] > 0:
             apply_pov_resources(a)
+        R['qtypes'] = a.get('_types') or R.get('types') or []
+        qnow = {}
+        for osk, row in (a.get('p') or {}).items():
+            try:
+                oo = int(osk)
+            except Exception:
+                continue
+            for e in (row.get('bq') or []):
+                qnow.setdefault(oo, []).append(e)
+        R['qnow'] = qnow
         pairs = match(i)
         vo = a.get('vo') or []
         fogo = R['fog']
@@ -1548,6 +1738,7 @@ def _lwrp_main():
                     anim_state(e, model, ust)
                 elif kind == 1:
                     pg = src[6] if len(src) > 6 else 100
+                    set_blueprint(e, pg < 100)
                     anim_state(e, model, 'build' if pg < 100 else 'idle', pg / 100.0)
             except Exception:
                 R['errs'] += 1
@@ -1570,6 +1761,7 @@ def _lwrp_main():
                     break
         R['stats']['last_i'] = i
         R['stats']['shown'] = sum(used.values())
+        update_preview()
 
     def write_state(force=False):
         nowr = time.time()
@@ -1589,6 +1781,8 @@ def _lwrp_main():
                  'pov': pov, 'povname': pov_name(pov) if S else None, 'viewgen': R.get('viewgen', 0),
                  'povsel': (sel_at(pov, R['t']) if (S and pov and pov > 0) else []),
                  'povseli': (seli_at(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'povmenu': (menu_at(pov, R['t']) if (S and pov and pov > 0) else []),
+                 'povmenuok': bool(S and pov and pov > 0 and pov in R['menutrk']),
                  'povev': (pov_events(pov, R['t'], R['speed']) if (S and pov and pov > 0) else []),
                  'cam': (cam_window(pov, R['t']) if (S and pov and pov > 0) else []),
                  'fogname': pov_name(R['fog'])}
@@ -1703,6 +1897,7 @@ def _lwrp_main():
             if R['last'] is not None and (now < R['last'] - 1.0 or (mapnow and R.get('mapname') and mapnow != R['mapname'])):
                 # a new map/game started: the old ghost entities are gone, drop everything without touching them
                 restore_local()
+                clear_preview()
                 R['fired'] = set()
                 R['loc'] = None
                 R['ghosts'] = {}
@@ -1913,7 +2108,7 @@ def _lwrp_main():
             base = os.path.join(cwd, 'traces')
             try:
                 fs = [f for f in os.listdir(base) if (f.endswith('.jsonl') or f.endswith('.jsonl.gz'))
-                      and not (f.endswith('.cam.jsonl') or f.endswith('.evt.jsonl') or f.endswith('.ccam.jsonl'))]
+                      and not (f.endswith('.cam.jsonl') or f.endswith('.evt.jsonl') or f.endswith('.ccam.jsonl') or f.endswith('.ui.jsonl'))]
             except Exception:
                 return []
             fs = [f for f in fs if trace_ok(os.path.join(base, f))]
@@ -2017,6 +2212,7 @@ def _lwrp_main():
             if is_server():
                 R['playing'] = False
                 clear_ghosts()
+                clear_preview()
                 real_clear()
                 restore_local()
                 R['pov'] = 0
@@ -2060,6 +2256,7 @@ def _lwrp_main():
         R['k6'] = c_seek
 
         def rebuild_view():
+            clear_preview()
             R['viewgen'] = R.get('viewgen', 0) + 1
             R['sel'] = None
             R['selinfo'] = None

@@ -227,6 +227,53 @@ def _lwpn_main():
                 w('order effects failed', traceback.format_exc().splitlines()[-1])
 
     MS = {'pov': None, 'ents': None, 'gen': None, 'errs': 0, 'diag': 0}
+    MM = {'pov': None, 'errs': 0}
+    def mirror_menu(st):
+        """Recreate the build/ability submenu the followed local client had open."""
+        p = local_player()
+        if p is None:
+            return
+        pov = int((st or {}).get('pov') or 0)
+        ok = bool((st or {}).get('povmenuok')) and pov > 0
+        if not ok:
+            if MM['pov'] is not None:
+                try:
+                    p.hudabilitiesmap = []
+                    from core.abilities import SendAbilityMenuChanged
+                    SendAbilityMenuChanged()
+                except Exception:
+                    pass
+                MM['pov'] = None
+            return
+        menus = (st.get('povmenu') or [])
+        try:
+            cur = []
+            for d in list(getattr(p, 'hudabilitiesmap', []) or []):
+                try:
+                    cur.append([str(k) for k in d.keys()])
+                except Exception:
+                    pass
+            if cur == menus and MM['pov'] == pov:
+                return
+            from core.abilities import GetAbilityInfo, SendAbilityMenuChanged
+            newmaps = []
+            for names in menus:
+                d = {}
+                for nm in names:
+                    try:
+                        info = GetAbilityInfo(nm)
+                    except Exception:
+                        info = None
+                    if info is not None:
+                        d[nm] = info
+                newmaps.append(d)
+            p.hudabilitiesmap = newmaps
+            SendAbilityMenuChanged()
+            MM['pov'] = pov
+        except Exception:
+            MM['errs'] += 1
+            if MM['errs'] < 5:
+                w('mirror menu failed', traceback.format_exc().splitlines()[-1])
     def mirror_selection(st):
         """Select the replayed units the followed player has selected, using the game's own
         selection. This draws the native selection circles and makes the native unit panel,
@@ -736,6 +783,7 @@ def _lwpn_main():
             if p is not None and p.IsVisible():
                 p.update(st or {})
             mirror_selection(st or {})
+            mirror_menu(st or {})
         except Exception:
             S['errs'] += 1
             if S['errs'] < 6:
