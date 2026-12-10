@@ -22,8 +22,9 @@ Or copy the `lambdawars` folder over the game's `lambdawars` folder.
 ## Use (listen server, `sv_cheats 1`)
 ```
 lw_record            start recording (call again, or lw_record_stop, to stop)
-lw_record_auto       toggle automatic recording of every game (works in the lobby too;
-                     persists in lw_record_auto.flag and survives restarts)
+lw_record_auto 1     enable automatic recording of every game (works in the lobby too)
+lw_record_auto 0     disable it; without an argument it prints the current state
+                     (persists in lw_record_auto.flag and survives restarts)
 lw_replay            list recent recordings
 lw_replay <name>     load the newest recording whose name contains <name>; starts playing
 lw_replay_last       load and play the newest recording

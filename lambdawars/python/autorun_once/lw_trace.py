@@ -913,22 +913,35 @@ def _lwtr_main():
                     except Exception:
                         pass
                 autflag = os.path.join(cwd, 'lw_record_auto.flag')
-                @_concommand('lw_record_auto', 'toggle automatic recording of every game (works in the lobby too)', 0, useweakref=False)
+                @_concommand('lw_record_auto', 'lw_record_auto <1|0>: enable/disable automatic recording; no argument shows state', 0, useweakref=False)
                 def c_recauto_client(args):
-                    if os.path.exists(autflag):
-                        try:
-                            os.remove(autflag)
-                        except Exception:
-                            csay('could not remove lw_record_auto.flag')
+                    try:
+                        val = args.Arg(1).strip().lower() if args.ArgC() > 1 else ''
+                    except Exception:
+                        val = ''
+                    enabled = os.path.exists(autflag)
+                    if val in ('1', 'on', 'true', 'yes'):
+                        if enabled:
+                            csay('automatic recording is already ON')
                             return
-                        csay('automatic recording OFF')
-                    else:
                         try:
                             open(autflag, 'w').close()
                         except Exception:
                             csay('could not create lw_record_auto.flag')
                             return
-                        csay('automatic recording ON (persists; starts now or with the next game)')
+                        csay('automatic recording is ON (persists; starts now or with the next game)')
+                    elif val in ('0', 'off', 'false', 'no'):
+                        if not enabled:
+                            csay('automatic recording is already OFF')
+                            return
+                        try:
+                            os.remove(autflag)
+                        except Exception:
+                            csay('could not remove lw_record_auto.flag')
+                            return
+                        csay('automatic recording is OFF')
+                    else:
+                        csay('automatic recording is %s | usage: lw_record_auto 1 or 0' % ('ON' if enabled else 'OFF'))
                 S['kc'] = c_recauto_client
             except Exception:
                 w('client auto-record command failed', traceback.format_exc().splitlines()[-1])
