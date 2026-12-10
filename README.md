@@ -24,7 +24,7 @@ Python 3.4 for the game's embedded interpreter (no f-strings).
 ```
 Or copy the `lambdawars` folder over the game's `lambdawars` folder.
 
-## Use (listen server, `sv_cheats 1`)
+## Use (listen server)
 ```
 lw_record            start recording (call again, or lw_record_stop, to stop)
 lw_record_auto 1     enable automatic recording of every game (works in the lobby too)
@@ -57,7 +57,13 @@ lw_replay_fog <0|owner|-1>    fog only: all players / player / no fog
 lw_replay_info                prints player names and owner numbers
 ```
 
-Launch options for a listen server: `-console -insecure +sv_lan 1 +sv_cheats 1 +maxplayers 4 +map <map>`.
+Recording with `lw_record` / `lw_record_auto` does not require cheats.
+
+Loading a replay automatically sets `sv_cheats 1` on the server because the replay toggles
+cheat-flagged cvars such as `sv_fogofwar`. You do not need to enable cheats yourself or launch
+with `+sv_cheats 1`.
+
+Launch options for a listen server: `-console -insecure +sv_lan 1 +maxplayers 4 +map <map>`.
 
 ## Trace format (`.jsonl`, one sample per line)
 `t` (game seconds), `p` (per-owner stats), `e` (entities: `[owner, kind, type_index, x, y, hp%, build%, vis_mask, yaw]`,
