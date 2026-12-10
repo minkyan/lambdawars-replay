@@ -490,14 +490,17 @@ def _lwtr_main():
                     pass
             d = {'c': [round(float(pos.x), 1), round(float(pos.y), 1), round(float(pos.z), 1),
                        round(pitch, 1), round(yaw, 1)]}
-            # Selection is recorded only when the unit set changes. The replay uses the
-            # server entity indices to mirror it onto the native HUD; positions are a
-            # fallback for clients where the indices do not match.
+            # Original entity indices do not exist in the replayed map (units are recreated),
+            # so selection positions are the only reliable identity. Keep them current every
+            # keyframe while something is selected so moving units can still be matched.
+            # An empty selection is written once when it changes to avoid file bloat.
             ids, s = sel_info(p)
             sig = tuple(sorted(ids))
-            if sig != P['lastsel'].get(o):
+            changed = (sig != P['lastsel'].get(o))
+            if changed:
                 P['lastsel'][o] = sig
                 d['i'] = ids
+            if s or changed:
                 d['s'] = s
             try:
                 md = p.GetMouseData()

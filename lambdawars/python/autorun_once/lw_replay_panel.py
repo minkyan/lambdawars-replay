@@ -275,25 +275,14 @@ def _lwpn_main():
             units = list(unitlist.get(owner, []))
         except Exception:
             return
-        byid = {}
-        for u in units:
-            try:
-                byid[u.entindex()] = u
-            except Exception:
-                pass
         chosen = []
         used = set()
-        if ids:
-            for idx in ids:
-                u = byid.get(idx)
-                if u is not None:
-                    chosen.append(u)
-                    used.add(idx)
-        if not chosen:
-            # fallback for a client whose entity indices differ from the server
+        # Positions are recorded at 5 Hz and are the reliable identity: the original
+        # entity indices from the match do not exist in the replayed map.
+        if pos:
             for xy in pos:
                 best = None
-                bd = 90.0 ** 2
+                bd = 140.0 ** 2
                 for u in units:
                     try:
                         idx = u.entindex()
@@ -308,6 +297,19 @@ def _lwpn_main():
                 if best is not None:
                     used.add(best.entindex())
                     chosen.append(best)
+        elif ids:
+            # old traces / fallback when no positions were recorded
+            byid = {}
+            for u in units:
+                try:
+                    byid[u.entindex()] = u
+                except Exception:
+                    pass
+            for idx in ids:
+                u = byid.get(idx)
+                if u is not None:
+                    chosen.append(u)
+                    used.add(idx)
         if not chosen:
             return      # units not replicated yet; don't drop the previous selection
         ents = tuple(sorted(used))

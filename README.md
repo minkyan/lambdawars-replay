@@ -67,6 +67,8 @@ Next to `<trace>.jsonl`:
 - Exact camera rotation is only recorded for the recording client. Other human clients get camera
   position/follow, selection and orders from the server, and the replay auto-aims their camera at
   their selection/army.
+- POV selection positions are recorded at 5 Hz. Older traces only stored positions when the
+  selection changed, so their POV selection can be less accurate after units move.
 - Tech/research state is not in the trace; the build menu uses the local replay owner's tech state
   (normally all available in sandbox).
 - Building production queues are not recorded, so selecting a factory shows an empty queue.
