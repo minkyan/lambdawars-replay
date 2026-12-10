@@ -754,12 +754,16 @@ def _lwtr_main():
     RegisterPerFrameMethod(perframe)
     w('lw_trace registered, active %s' % S['active'])
 
+    IS = {'server': None}
     def is_server():
+        if IS['server'] is not None:
+            return IS['server']
         try:
             from entities import DispatchSpawn
-            return True
+            IS['server'] = True
         except Exception:
-            return False
+            IS['server'] = False
+        return IS['server']
 
     if not is_server():
         # client side: the team colour of each owner only exists on the client; hand it to the recorder through a file
